@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { ACTION_RE, CONFIRM_FOLD_RE, DEAL_ACCEPT_RE, DEAL_DECLINE_RE, OPEN_RE, PRESET_RE } from './labels';
+import { injectedSource } from './injected';
 
 /**
  * The page-side extractor for the EvenBet poker client.
@@ -873,6 +874,17 @@ export function extractorSource(heroName: string): string {
   // The geometry helpers go in as source for the same reason the patterns go in
   // as strings: one definition, in a file that has tests, rather than a copy in
   // here that nothing checks.
-  const geo = `{assignRadius:${assignRadius.toString()},nearestSeat:${nearestSeat.toString()}}`;
-  return `(${extractorFn.toString()})(${JSON.stringify(heroName ?? '')}, ${JSON.stringify(patterns)}, ${geo})`;
+  //
+  // `injectedSource` rather than a bare `.toString()`: a bytecode build strips
+  // the function bodies, so the source comes from the build-time bake in that
+  // case and from the live function everywhere else. See ./injected.ts.
+  const geo = `{assignRadius:${injectedSource(assignRadius, 'assignRadius')},nearestSeat:${injectedSource(nearestSeat, 'nearestSeat')}}`;
+  return `(${injectedSource(extractorFn, 'extractor')})(${JSON.stringify(heroName ?? '')}, ${JSON.stringify(patterns)}, ${geo})`;
 }
+
+/**
+ * The raw functions this module sends into the page, for `scripts/bake-injected.mjs`
+ * to read the source off at build time. Not used at runtime — the `*Source`
+ * builders above go through `injectedSource`, which prefers the live body.
+ */
+export const injectedFns = { extractor: extractorFn, assignRadius, nearestSeat };

@@ -100,6 +100,21 @@ for (const name of ['extractor', 'actions']) {
 
 console.log('[tests] page-side scripts bundled to tests/.build/stake-{extractor,actions}.mjs');
 
+// The baked-source module, so the sync test can compare the baked strings
+// against the live function sources and fail if someone edited a page-injected
+// function without re-running `npm run bake`.
+await build({
+  entryPoints: [path.join(root, 'shared', 'stake', 'injected.ts')],
+  outfile: path.join(root, 'tests', '.build', 'stake-injected.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] baked injected sources bundled to tests/.build/stake-injected.mjs');
+
 // The run history. Unlike everything above it is a main-process module and does
 // touch Electron — but only for `app.getPath('userData')`, so a four-line stub
 // is enough to get the part worth testing under test: which row a stop closes,

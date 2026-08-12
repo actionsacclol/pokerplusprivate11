@@ -15,7 +15,9 @@
   "scripts": {
     "make-icons": "node scripts/make-icons.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/bake-injected.mjs",
     "build": "vite build",
+    "bake": "node scripts/bake-injected.mjs",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit",
     "test": "node scripts/build-tests.mjs && node scripts/run-tests.mjs",
     "dist": "npm run build && npm run harden && electron-builder",

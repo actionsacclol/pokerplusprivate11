@@ -14,6 +14,7 @@ import {
   PRESET_RE,
   RAISE_RE,
 } from './labels';
+import { injectedSource } from './injected';
 
 /**
  * Taking an action at the table.
@@ -859,7 +860,9 @@ export interface IdleOutcome {
 }
 
 export function idleSource(profile: { moves: number; minMs: number; maxMs: number; seed: number }): string {
-  return `(${idleFn.toString()})(${JSON.stringify(profile)})`;
+  // injectedSource, not a bare .toString(): survives the bytecode build. See
+  // ./injected.ts and shared/stake/extractor.ts.
+  return `(${injectedSource(idleFn, 'idle')})(${JSON.stringify(profile)})`;
 }
 
 export function actionSource(plan: ActionPlan): string {
@@ -877,5 +880,11 @@ export function actionSource(plan: ActionPlan): string {
     confirmFold: CONFIRM_FOLD_RE.source,
     allIn: ALL_IN_RE.source,
   };
-  return `(${actFn.toString()})(${JSON.stringify(plan)}, ${JSON.stringify(patterns)})`;
+  return `(${injectedSource(actFn, 'act')})(${JSON.stringify(plan)}, ${JSON.stringify(patterns)})`;
 }
+
+/**
+ * The raw functions this module sends into the page, for `scripts/bake-injected.mjs`.
+ * Not used at runtime — the `*Source` builders go through `injectedSource`.
+ */
+export const injectedFns = { act: actFn, idle: idleFn };
