@@ -1,9 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Globe, MessageSquare, ShieldAlert } from 'lucide-react';
+import { Globe, MessageSquare, RotateCcw, ShieldAlert, Sparkles } from 'lucide-react';
 import { Card, GhostButton, Page, Section } from '../components/common';
+import { useAppState } from '../state/AppStateProvider';
+import { useModal } from '../state/ModalProvider';
+import { useToast } from '../state/ToastProvider';
 
 export function About() {
   const [version, setVersion] = useState('');
+  const { saveSettings } = useAppState();
+  const modal = useModal();
+  const toast = useToast();
 
   useEffect(() => {
     void window.krypt.app.version().then((r) => {
@@ -13,6 +19,33 @@ export function About() {
 
   const open = (url: string): void => {
     void window.krypt.app.openExternal(url);
+  };
+
+  const replayOnboarding = async (): Promise<void> => {
+    await saveSettings({ responsibleUseAccepted: false, onboardingComplete: false });
+    // The App shell watches these flags, so the welcome screen takes over the
+    // moment they flip — nothing else to do here.
+  };
+
+  const previewNewUser = async (): Promise<void> => {
+    const ok = await modal.confirm({
+      title: 'Open a clean copy?',
+      body: (
+        <div className="space-y-2 text-sm">
+          <p>
+            This relaunches Krypt Poker+ into a blank profile — no licence, no opponent history, no settings,
+            onboarding from the very first screen. Exactly what a brand-new install looks like.
+          </p>
+          <p className="text-krypt-muted">
+            Your real data is not touched or copied. Quit and reopen the app normally to return to it.
+          </p>
+        </div>
+      ),
+      confirmLabel: 'Relaunch clean',
+    });
+    if (!ok) return;
+    const res = await window.krypt.app.previewNewUser();
+    if (!res.ok) toast.error(res.message || 'Could not open a clean copy.');
   };
 
   return (
@@ -88,6 +121,42 @@ export function About() {
               The engine is tuned for heads-up and small multiway. Five-way limped pots are outside what it models
               well.
             </Row>
+          </div>
+        </Card>
+      </Section>
+
+      <Section
+        title="See it as a new user"
+        description="For checking the first-run experience without wiping what you already have."
+      >
+        <Card className="grid gap-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-white">Replay onboarding</div>
+              <p className="mt-1 text-xs text-krypt-muted">
+                Runs the full guided first-run again from the top — what it does, the terms, the Stake account step, the
+                licence, connecting, and picking your seat. Your licence, history and settings are untouched; you just
+                walk back through the flow.
+              </p>
+            </div>
+            <GhostButton className="flex-shrink-0" onClick={() => void replayOnboarding()}>
+              <RotateCcw className="h-4 w-4" />
+              Replay
+            </GhostButton>
+          </div>
+          <div className="flex items-start justify-between gap-4 border-t border-white/5 pt-4">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-white">Open a clean copy</div>
+              <p className="mt-1 text-xs text-krypt-muted">
+                Relaunches into a blank throwaway profile — no licence, no opponent reads, no history, default settings,
+                onboarding from the top. The truest picture of a fresh install. Your real data is untouched; reopen the
+                app normally to return to it.
+              </p>
+            </div>
+            <GhostButton className="flex-shrink-0" onClick={() => void previewNewUser()}>
+              <Sparkles className="h-4 w-4" />
+              New-user copy
+            </GhostButton>
           </div>
         </Card>
       </Section>

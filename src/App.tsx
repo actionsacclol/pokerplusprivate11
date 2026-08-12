@@ -12,18 +12,18 @@ import { Players } from './pages/Players';
 import { Settings } from './pages/Settings';
 import { Strategy } from './pages/Strategy';
 import { Table } from './pages/Table';
-import { Terms } from './pages/Terms';
+import { Onboarding } from './pages/Onboarding';
 
 export default function App() {
   const [route, setRoute] = useState<RouteId>('table');
   const { status, settings } = useAppState();
 
-  // Before anything else, and before any route can be reached. This app clicks
-  // buttons with real money on a site whose terms forbid it, so the warning has
-  // to be something the user passed through rather than something they could
-  // have found. `responsibleUseAccepted` existed as a setting for a long time
-  // with nothing reading it, which is the same as having no terms at all.
-  if (!settings.responsibleUseAccepted) return <Terms />;
+  // Before anything else, and before any route can be reached. The guided first
+  // run gets a new user from "nothing installed" to "sitting at a table it can
+  // read", and its terms step is the warning they have to pass through rather
+  // than one they could have found. Gated on `onboardingComplete`; "Replay
+  // onboarding" in About clears it to bring this back.
+  if (!settings.onboardingComplete) return <Onboarding />;
 
   return (
     <div className="flex h-full bg-krypt-void">

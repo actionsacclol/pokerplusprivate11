@@ -23,6 +23,7 @@ const api = {
     version: () => ipcRenderer.invoke('app:version'),
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
     openUserData: () => ipcRenderer.invoke('app:openUserData'),
+    previewNewUser: () => ipcRenderer.invoke('app:previewNewUser'),
   },
 
   settings: {

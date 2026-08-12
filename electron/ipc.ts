@@ -8,6 +8,9 @@
  */
 
 import { BrowserWindow, ipcMain, shell, app } from 'electron';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   fail,
   ok,
@@ -157,6 +160,33 @@ export function registerIpc(onHotkeysChanged: () => void): void {
     guard('app:openUserData', async () => {
       await shell.openPath(app.getPath('userData'));
       return ok(undefined, 'Opened the data folder.');
+    }),
+  );
+
+  // Open a SECOND copy of the app pointed at a throwaway, empty profile, so the
+  // first-run experience can be seen exactly as a new user sees it — no licence,
+  // no opponents, no history, no settings, onboarding from the top — without
+  // disturbing the real session, which keeps running in this window.
+  //
+  // A spawned second instance rather than a relaunch of this one: `--user-data-dir`
+  // gives the child its own single-instance lock (the lock lives in userData), so
+  // it runs independently instead of being bounced as a duplicate, and the real
+  // profile in `userData` is never opened. `--user-data-dir` is a Chromium switch
+  // honoured before any app code runs and is not on the refused-switch list, so it
+  // works in packaged/hardened builds too. Close the clean window when done; the
+  // temp profile is disposable.
+  ipcMain.handle('app:previewNewUser', () =>
+    guard('app:previewNewUser', async () => {
+      const dir = path.join(app.getPath('temp'), `krypt-poker-newuser-${Date.now().toString(36)}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const args = process.argv.slice(1).filter((a) => !a.startsWith('--user-data-dir'));
+      const child = spawn(process.execPath, [...args, `--user-data-dir=${dir}`], {
+        detached: true,
+        stdio: 'ignore',
+        env: process.env,
+      });
+      child.unref();
+      return ok(undefined, 'Opened a clean copy in a new window.');
     }),
   );
 

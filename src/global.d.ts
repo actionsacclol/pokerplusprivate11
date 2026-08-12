@@ -45,6 +45,7 @@ declare global {
         version: () => Promise<IpcResult<string>>;
         openExternal: (url: string) => Promise<IpcResult>;
         openUserData: () => Promise<IpcResult>;
+        previewNewUser: () => Promise<IpcResult>;
       };
       settings: {
         get: () => Promise<IpcResult<AppSettings>>;
