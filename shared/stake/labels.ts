@@ -91,6 +91,19 @@ export const DEAL_ACCEPT_RE =
 export const DEAL_DECLINE_RE = /^(decline(\s*deal)?|reject|run\s*(it\s*)?once|no\s*deal)$/i;
 
 /**
+ * The poker client's own URL, recognised by shape rather than by host.
+ *
+ * The white-label provider rotates the domain it serves the table from —
+ * `sk-play.poker-server.com/stakepokersc/d/?…&tableId=806001` one week,
+ * `skp223817.org/d/?…&tableId=1294054` the next. The host is not stable; the path
+ * is: every one of these clients lives at `/d/?…tableId=<digits>`. Frame
+ * detection matches this in addition to the configured origin, so a rotated
+ * domain is found without a settings change. Specific on purpose — the lobby page
+ * (`/casino/games/poker`) carries no `tableId`, so this cannot latch onto it.
+ */
+export const TABLE_URL_SIGNATURE = /\/d\/\?[^#]*[?&]?tableId=\d/i;
+
+/**
  * The number on a button, in table currency.
  *
  * Returns null rather than 0 when there is no amount: the difference between

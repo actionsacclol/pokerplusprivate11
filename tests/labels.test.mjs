@@ -21,6 +21,7 @@ import {
   OPEN_RE,
   PRESET_RE,
   RAISE_RE,
+  TABLE_URL_SIGNATURE,
   amountOf,
 } from './.build/stake-labels.mjs';
 
@@ -200,4 +201,29 @@ test('a real action bar partitions cleanly', () => {
   const presets = all.filter((l) => PRESET_RE.test(l));
   assert.deepEqual(actions.sort(), ['Call0.38', 'Fold', 'Raise0.76']);
   assert.deepEqual(presets.sort(), ['33%', '50%', '75%', 'Pot']);
+});
+
+test('the poker frame is recognised across the provider rotating its domain', () => {
+  // Both are real table URLs seen in the field: the provider serves the same
+  // client from a different host from time to time, and the frame detection must
+  // find it by the stable path, not the host.
+  const tables = [
+    'https://sk-play.poker-server.com/stakepokersc/d/?lang=en&tableId=806001',
+    'https://skp223817.org/d/?lang=en&tableId=1294054',
+    'https://skp999.org/d/?tableId=5&lang=en',
+  ];
+  for (const url of tables) {
+    assert.equal(TABLE_URL_SIGNATURE.test(url), true, `${url} is a poker table and must match`);
+  }
+});
+
+test('the table signature never latches onto the lobby or an unrelated page', () => {
+  for (const url of [
+    'https://stake.com/casino/games/poker',
+    'https://stake.us/casino/games/poker',
+    'https://stake.com/',
+    'about:blank',
+  ]) {
+    assert.equal(TABLE_URL_SIGNATURE.test(url), false, `${url} is not a table and must not match`);
+  }
 });

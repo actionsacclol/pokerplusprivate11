@@ -24,7 +24,7 @@ import { parseCards } from '@shared/poker/cards';
 import { assignPositions, type Position } from '@shared/poker/charts';
 import { actionSource, idleSource, type ActionOutcome, type ActionPlan, type IdleOutcome } from '@shared/stake/actions';
 import type { ActionHumanize } from '@shared/poker/humanize';
-import { CALL_RE, CALL_ZERO_RE, CHECK_RE, FOLD_RE, amountOf } from '@shared/stake/labels';
+import { CALL_RE, CALL_ZERO_RE, CHECK_RE, FOLD_RE, TABLE_URL_SIGNATURE, amountOf } from '@shared/stake/labels';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
 import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
 import * as book from './cardBook';
@@ -51,6 +51,15 @@ const DEFAULT_POKER_ORIGIN = 'poker-server\\.com';
 
 let pokerOrigin = new RegExp(DEFAULT_POKER_ORIGIN, 'i');
 let hostPage = new RegExp(DEFAULT_POKER_ORIGIN, 'i');
+
+/**
+ * A frame/target URL that is the poker client: the configured origin, or the
+ * domain-agnostic path signature that survives the provider rotating its host.
+ * See `TABLE_URL_SIGNATURE` in labels.ts.
+ */
+function isPokerFrameUrl(url: string): boolean {
+  return pokerOrigin.test(url) || TABLE_URL_SIGNATURE.test(url);
+}
 
 /**
  * Point the reader at a site. Safe to call on every connect.
@@ -211,13 +220,18 @@ async function findFrame(): Promise<{ ok: boolean; url: string | null; message: 
   if (!session) return { ok: false, url: null, message: 'Not connected.' };
 
   for (let attempt = 0; attempt < 16; attempt++) {
+    // The context is matched by origin (it has no path), so it only catches the
+    // configured origin — enough for the legacy host. A rotated domain is caught
+    // by its child target's URL, which carries the path signature; a cross-origin
+    // poker frame is always its own out-of-process target, so this is exactly the
+    // case `targetFor` was built for.
     const byContext = session.contextFor((origin) => pokerOrigin.test(origin));
-    const target = byContext ?? session.targetFor((url) => pokerOrigin.test(url));
+    const target = byContext ?? session.targetFor((url) => isPokerFrameUrl(url));
     if (target) {
       frame = target;
       const frames = await session.frames().catch(() => []);
-      const match = frames.find((f) => pokerOrigin.test(f.url));
-      const url = match?.url ?? session.targetList().find((t) => pokerOrigin.test(t.url))?.url ?? null;
+      const match = frames.find((f) => isPokerFrameUrl(f.url));
+      const url = match?.url ?? session.targetList().find((t) => isPokerFrameUrl(t.url))?.url ?? null;
       return { ok: true, url, message: 'Poker frame found.' };
     }
     await new Promise((r) => setTimeout(r, 500));
