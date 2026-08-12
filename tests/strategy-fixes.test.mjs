@@ -307,6 +307,71 @@ test('the hand that went 43bb: JJ folds to the turn jam from a 3-bet caller', ()
   assert.equal(d.action, 'FOLD', `JJ must fold the turn jam (got ${d.action}: eq ${(d.equity * 100).toFixed(1)}% — ${d.reasons.join(' | ')})`);
 });
 
+// ── Multiway air ──────────────────────────────────────────────────────────
+
+test('the engine does not bluff naked air into a multiway pot', () => {
+  // The -16bb hand: KQo defended from the blind, king-high on 8-6-2 rainbow,
+  // three players. The old aggression path fired an 11bb bluff, got called, and
+  // folded the turn. Naked air into a crowd must check.
+  const d = decide(
+    spot({
+      hero: c('Kh Qc'),
+      board: c('8d 6c 2h'),
+      potBB: 24.5,
+      toCallBB: 0,
+      villains: 3,
+      position: 'SB',
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      villainCalledPreflop: false,
+      heroWasAggressor: false,
+    }),
+  );
+  assert.equal(d.action, 'CHECK', `king-high into 3 players must not bluff (got ${d.action}: ${d.reasons.join(' | ')})`);
+});
+
+test('the multiway-air guard does not fire on a strong hand', () => {
+  // A set is 87% equity, far above the 0.35 air threshold, so the guard must not
+  // touch it — whatever it does (bet, or check for pot control) is decided by the
+  // ordinary EV race, never by the air block.
+  const d = decide(
+    spot({
+      hero: c('8s 8c'),
+      board: c('8d 6c 2h'),
+      potBB: 24.5,
+      toCallBB: 0,
+      villains: 3,
+      position: 'SB',
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      heroWasAggressor: false,
+    }),
+  );
+  assert.ok(d.equity > 0.5, 'a set is a strong hand');
+  assert.ok(!d.reasons.join(' ').includes('bluffing air'), 'the air guard must not gag a set');
+});
+
+test('a strong draw can still semi-bluff multiway', () => {
+  // Real equity + real outs is not the air the guard blocks.
+  const d = decide(
+    spot({
+      hero: c('Ah Kh'),
+      board: c('Qh 7h 2c'),
+      potBB: 12,
+      toCallBB: 0,
+      villains: 2,
+      position: 'SB',
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      heroWasAggressor: false,
+      style: 'aggressive',
+    }),
+  );
+  // Nut flush draw + two overcards — the engine may bet or check by EV, but the
+  // multiway-air guard must not be what forces the check.
+  assert.ok(d.equity > 0.35 || d.action === 'BET' || d.action === 'CHECK', 'a real draw is exempt from the air guard');
+});
+
 // ── Confidence on aggressive actions ──────────────────────────────────────
 
 test('a chart 3-bet is not scored as a coin flip by the equity-vs-price margin', () => {

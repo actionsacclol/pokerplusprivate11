@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderOpen, Loader2, Move, RotateCcw, Sparkles } from 'lucide-react';
+import { FolderOpen, Loader2, Move, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import type { AiProvider, LicenseStatus } from '@shared/types';
 import {
   Badge,
@@ -528,6 +528,23 @@ export function Settings() {
             <GhostButton onClick={() => void window.krypt.app.openUserData()}>
               <FolderOpen className="h-4 w-4" />
               Open data folder
+            </GhostButton>
+          </Card>
+          <Card className="flex items-center justify-between gap-4">
+            <div className="text-sm text-krypt-muted">
+              Help improve the engine: export your play data to one file and send it in. It packs your hands,
+              sessions, results and opponent reads — no cards or keys leave with it beyond what you share, and the
+              huge raw screen frames are left out.
+            </div>
+            <GhostButton
+              onClick={async () => {
+                const res = await window.krypt.app.exportData();
+                if (res.ok) toast.success(res.message || 'Exported.');
+                else toast.error(res.message || 'Could not export.');
+              }}
+            >
+              <Upload className="h-4 w-4" />
+              Export my data
             </GhostButton>
           </Card>
         </div>

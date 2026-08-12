@@ -23,6 +23,7 @@
 import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomTable } from '@shared/types';
 import { isValidCardSet, parseCards } from '@shared/poker/cards';
 import { tuningFor } from '@shared/poker/profiles';
+import { reconcileStack } from '@shared/accounting';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
 import type { ObservedVillain, Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
@@ -67,6 +68,11 @@ let busy = false;
 let startedAt = 0;
 let startStackBB = 0;
 let lastStackBB = 0;
+/**
+ * A stack read that jumped too far to trust on one sighting, held until a second
+ * read confirms it. See `trustStack`.
+ */
+let stackPending: number | null = null;
 let handsPlayed = 0;
 let actionsTaken = 0;
 let lastAction = '';
@@ -372,6 +378,7 @@ export async function start(): Promise<StartResult> {
   lastLicenceCheck = Date.now();
   startStackBB = table.heroStackBB;
   lastStackBB = table.heroStackBB;
+  stackPending = null;
   handsPlayed = 0;
   actionsTaken = 0;
   lastAction = '';
@@ -516,7 +523,7 @@ async function tick(): Promise<void> {
     // how to use, `frame` keeps what was on screen.
     recorder.frame(table);
 
-    if (table.heroIndex >= 0) lastStackBB = table.heroStackBB;
+    if (table.heroIndex >= 0) trustStack(table.heroStackBB, table.potBB);
     // Re-read every pass: moving to a different stake mid-session would
     // otherwise keep converting the money at the old table's blinds.
     if (table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
@@ -870,9 +877,13 @@ async function tick(): Promise<void> {
     }
     waitingOn = '';
 
-    // The stack as this hand began, so `settleHand` can tell a pot that hurt
-    // from one that did not. Recorded on the first decision of the hand.
-    if (!actedSignature) handStartStackBB = table.heroStackBB;
+    // `handStartStackBB` is NOT captured here any more. It is the previous hand's
+    // settled stack (set in `settleHand`), so consecutive results telescope: a
+    // hand's result is the change from where the last one ended, and the sum of
+    // per-hand results equals the session net exactly. Capturing a fresh read at
+    // the first decision instead measured from *after* hero had posted a blind,
+    // so a fold-in-the-blinds scored as break-even and the two accounting paths
+    // drifted apart by the blinds every orbit.
 
     // ── Solve ─────────────────────────────────────────────────────────────
     const spot = buildSpot(table, settings, hero.cards);
@@ -1632,6 +1643,34 @@ function heroCardsReadable(table: DomTable): boolean {
  * what makes it worth having. The wobble is a tempo shift and nothing more: no
  * setting here touches which hands get played after a cooler.
  */
+/**
+ * Update `lastStackBB` from a fresh read, rejecting a jump that could not have
+ * happened.
+ *
+ * Every result total, the stop-win/stop-loss, and every learning loop downstream
+ * are `lastStackBB` minus a baseline, so a single wrong read poisons all of them.
+ * One spurious 562bb read on a busted 99bb stack once turned a −99bb hand into a
+ * +463bb "win", false-fired the 200bb stop-win, and left a 1,000bb phantom in the
+ * session totals. Physics bounds the change: a stack loses at most what it had,
+ * and gains at most the pot on the table (a showdown award) — so a leap far past
+ * that is a misread. Reject it on first sighting and keep the last trusted value;
+ * a genuinely large change (a real multiway all-in) still lands, because it
+ * persists and the next read confirms it, where a transient glitch does not.
+ */
+function trustStack(next: number, potBB: number): void {
+  const before = lastStackBB;
+  const res = reconcileStack({ stack: lastStackBB, pending: stackPending }, next, potBB);
+  lastStackBB = res.stack;
+  const rejected = res.stack === before && res.pending !== stackPending && res.pending !== null;
+  stackPending = res.pending;
+  if (rejected) {
+    logger.warn(
+      `[autopilot] ignoring an implausible stack read: ${next.toFixed(1)}bb from ${before.toFixed(1)}bb ` +
+        `(pot ${potBB.toFixed(1)}bb) — waiting for a second read to confirm.`,
+    );
+  }
+}
+
 function settleHand(cfg: AppSettings['autopilot']): void {
   if (tiltHandsLeft > 0) tiltHandsLeft--;
 

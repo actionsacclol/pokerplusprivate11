@@ -43,8 +43,16 @@ export const RAISE_RE = new RegExp('^(raise|bet|all[\\s-]?in)' + AMOUNT, 'i');
 export const ALL_IN_RE = new RegExp('^all[\\s-]?in' + AMOUNT, 'i');
 export const ACTION_RE = new RegExp('^(fold|check|call|bet|raise|all[\\s-]?in)' + AMOUNT, 'i');
 
-/** A call priced at nothing is a check wearing another label. */
-export const CALL_ZERO_RE = /^call\s*[$€£]?\s*0*([.,]0+)?$/i;
+/**
+ * A call priced at nothing is a check wearing another label.
+ *
+ * The zero has to be *written*. An earlier version made the digits optional,
+ * which meant a bare `Call` — a button whose amount did not survive the read —
+ * matched as free, and matching as free is what suppresses the invariant that
+ * exists to catch exactly that. A call with no price on it is an unread button,
+ * not a free one, and it must fall through to be complained about.
+ */
+export const CALL_ZERO_RE = /^call\s*[$€£]?\s*0+([.,]0+)?$/i;
 
 /**
  * Sizing presets: an amount rather than an action. A raise is size then confirm.

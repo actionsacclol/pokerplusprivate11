@@ -796,7 +796,16 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       eq < 0.45 &&
       !strongDraw;
 
-    if (!donkAir && best && best.ev > evCheck + margin) {
+    // Bluffing naked air into two or more players is a spew the fold-equity model
+    // talks itself into: it prices each villain folding and multiplies, but they
+    // do not fold in lockstep, one caller leaves hero betting the worst hand, and
+    // a flop stab with nothing to follow up gives up by the turn anyway. King-high
+    // into three players on 8-6-2 for 45% of the pot — then folding — was a 16bb
+    // hand. Value bets clear this by equity; real draws are exempt; only genuine
+    // air into a crowd is stopped.
+    const multiwayAir = villains >= 2 && eq < 0.35 && !strongDraw;
+
+    if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin) {
       action = best.total >= eff ? 'ALL-IN' : 'BET';
       sizeBB = Math.min(best.total, eff);
       ev = best.ev;
@@ -838,7 +847,11 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = 'CHECK';
       sizeBB = 0;
       ev = evCheck;
-      if (best) {
+      if (multiwayAir) {
+        reasons.push(
+          `${strength.label} at ${(eq * 100).toFixed(0)}% against ${villains} players is a check — bluffing air into a multiway pot needs everyone to fold at once, and one caller leaves you betting the worst hand.`,
+        );
+      } else if (best) {
         reasons.push(
           `Betting ${(best.fraction * 100).toFixed(0)}% is worth ${best.ev.toFixed(2)}bb against ${evCheck.toFixed(2)}bb for checking — ` +
             `${(best.foldEquity * 100).toFixed(0)}% fold equity is not enough to bet into this range.`,

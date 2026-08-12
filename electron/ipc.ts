@@ -7,7 +7,7 @@
  * UI would render "success" for a no-op.
  */
 
-import { BrowserWindow, ipcMain, shell, app } from 'electron';
+import { BrowserWindow, dialog, ipcMain, shell, app } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -160,6 +160,92 @@ export function registerIpc(onHotkeysChanged: () => void): void {
     guard('app:openUserData', async () => {
       await shell.openPath(app.getPath('userData'));
       return ok(undefined, 'Opened the data folder.');
+    }),
+  );
+
+  // Pack the play data into one shareable JSON file, for a user who wants to send
+  // it in for analysis. One file rather than a folder or a zip: it needs no
+  // dependency, it is trivial to attach and send, and it parses straight back.
+  //
+  // What goes in: every session's decisions and outcomes, the hand history, run
+  // summaries and opponent reads — the things a strategy review needs. What stays
+  // out: the raw `frames.jsonl` (megabytes of screen state, useless here and huge),
+  // the AI API keys (the user's own billable credentials), and the licence file
+  // (which is not in userData's settings and is never read here). Version and
+  // platform are stamped in so a v1.0 session is never averaged with a v1.1 fix.
+  ipcMain.handle('app:exportData', () =>
+    guard('app:exportData', async () => {
+      const base = app.getPath('userData');
+      const readJson = (name: string): unknown => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(base, name), 'utf8').replace(/^﻿/, ''));
+        } catch {
+          return null;
+        }
+      };
+      const readLines = (file: string): unknown[] => {
+        try {
+          return fs
+            .readFileSync(file, 'utf8')
+            .trim()
+            .split('\n')
+            .map((l) => {
+              try {
+                return JSON.parse(l);
+              } catch {
+                return null;
+              }
+            })
+            .filter((v) => v !== null);
+        } catch {
+          return [];
+        }
+      };
+
+      const sessions: Record<string, unknown[]> = {};
+      try {
+        const dir = path.join(base, 'sessions');
+        for (const id of fs.readdirSync(dir)) {
+          const sj = path.join(dir, id, 'session.jsonl');
+          if (fs.existsSync(sj)) sessions[id] = readLines(sj);
+        }
+      } catch {
+        /* no sessions yet */
+      }
+
+      const settings = (readJson('settings.json') as Record<string, unknown>) ?? {};
+      const safeSettings = { ...settings };
+      delete safeSettings.anthropicApiKey;
+      delete safeSettings.openaiApiKey;
+
+      const payload = {
+        exportVersion: 1,
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        exportedAt: new Date().toISOString(),
+        settings: safeSettings,
+        hands: readJson('hands.json'),
+        runs: readJson('runs.json'),
+        opponents: readJson('opponents.json'),
+        sessions,
+      };
+
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const who = typeof settings.tableUsername === 'string' && settings.tableUsername ? settings.tableUsername : 'user';
+      const suggested = `krypt-poker-${who}-${stamp}.json`.replace(/[^\w.-]/g, '_');
+
+      const result = await dialog.showSaveDialog(win ?? undefined, {
+        title: 'Export my data to share',
+        defaultPath: path.join(app.getPath('desktop'), suggested),
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (result.canceled || !result.filePath) return ok(undefined, 'Export cancelled.');
+
+      fs.writeFileSync(result.filePath, JSON.stringify(payload), 'utf8');
+      shell.showItemInFolder(result.filePath);
+      const sessionCount = Object.keys(sessions).length;
+      return ok(undefined, `Saved ${sessionCount} session(s) of data — send that file to share it.`);
     }),
   );
 

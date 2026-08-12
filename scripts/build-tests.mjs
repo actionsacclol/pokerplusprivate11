@@ -53,6 +53,22 @@ await build({
 
 console.log('[tests] action-bar labels bundled to tests/.build/stake-labels.mjs');
 
+// The price rule: which of the action bar and the chips on the felt decides
+// what a call costs. Pure, and the single highest-consequence arithmetic in the
+// read path — a phantom price stops a run, and a missed one plays a bet as a
+// free card.
+await build({
+  entryPoints: [path.join(root, 'shared', 'stake', 'price.ts')],
+  outfile: path.join(root, 'tests', '.build', 'stake-price.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] price rule bundled to tests/.build/stake-price.mjs');
+
 // The hardening predicates: the refused-switch list and the DevTools-chord
 // matcher. Both are pure and away from Electron precisely so they can be pinned
 // — a false positive on either turns "annoying to crack" into "does not start".
@@ -82,6 +98,21 @@ await build({
 });
 
 console.log('[tests] block-list matcher bundled to tests/.build/blocklist.mjs');
+
+// The stack-read guard. Pure and load-bearing — every result total and the
+// stop-win/stop-loss depend on it rejecting the misread that once turned a bust
+// into a phantom win.
+await build({
+  entryPoints: [path.join(root, 'shared', 'accounting.ts')],
+  outfile: path.join(root, 'tests', '.build', 'accounting.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] stack guard bundled to tests/.build/accounting.mjs');
 
 // The two page-side scripts. Their bodies need a browser to run, but building
 // the source string does not — and that string is where the injected patterns

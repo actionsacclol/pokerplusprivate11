@@ -1157,3 +1157,91 @@ test('a client offering "Call 0" instead of Check is still checked', async () =>
     restore();
   }
 });
+
+// ── The table's own minimum ───────────────────────────────────────────────
+//
+// A raise has a legal minimum and the engine does not always know it. On a
+// straddled table the straddle becomes the bet to beat, so the smallest legal
+// raise doubles, and a perfectly reasonable 3.5bb raise is refused. The client
+// answers with a modal — "Typed value (0.07) must be from 0.08 to 1.53" — which
+// covers the action bar and blocks it, so the hand stalls with the buttons on
+// screen and nothing able to press them.
+
+test('a raise below the table minimum is rounded up instead of being refused', async () => {
+  // The screenshot, exactly: 0.01/0.02 with a 0.04 straddle, so the smallest
+  // legal raise is 0.08 and hero's stack caps it at 1.53. The engine chose 0.07.
+  const box = fakeElement('input', '', { value: '0.08', attrs: { min: '0.08', max: '1.53' } });
+  const raise = fakeElement('button', 'Raise 0.08');
+  const restore = installDom({ buttons: [raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'RAISE', preset: null, amount: 0.07, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(box.value, '0.08', `typed ${box.value}, which the client would reject`);
+    assert.equal(raise.clicks, 1, 'the raise still goes in');
+    assert.ok(
+      out.clicked.some((c) => /minimum/.test(c)),
+      `the adjustment should be on the record: ${JSON.stringify(out.clicked)}`,
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('a raise above the table maximum is capped rather than rejected', async () => {
+  const box = fakeElement('input', '', { value: '0.08', attrs: { min: '0.08', max: '1.53' } });
+  const raise = fakeElement('button', 'Raise');
+  const restore = installDom({ buttons: [raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'RAISE', preset: null, amount: 9.99, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(box.value, '1.53');
+  } finally {
+    restore();
+  }
+});
+
+test('a minimum far above the chosen size stops rather than committing the difference', async () => {
+  // Rounding 0.07 up to 0.08 is a rounding difference. Rounding it up to 5.00
+  // is not a disagreement about legality, it is a broken read — and silently
+  // putting in seventy times what the engine chose is worse than stopping.
+  const box = fakeElement('input', '', { value: '5.00', attrs: { min: '5.00', max: '90' } });
+  const raise = fakeElement('button', 'Raise');
+  const restore = installDom({ buttons: [raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'RAISE', preset: null, amount: 0.07, dryRun: false, human: FAST });
+    assert.equal(out.ok, false, 'this must not be typed');
+    assert.match(out.message, /minimum/i);
+    assert.equal(raise.clicks, 0, 'nothing may be confirmed');
+  } finally {
+    restore();
+  }
+});
+
+test('with no min on the box the pre-filled amount is the minimum', async () => {
+  // This client pre-fills the box with the smallest legal raise, so even a
+  // client that ships no `min` attribute still states its minimum.
+  const box = fakeElement('input', '', { value: '0.08' });
+  const raise = fakeElement('button', 'Raise');
+  const restore = installDom({ buttons: [raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'RAISE', preset: null, amount: 0.07, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(box.value, '0.08');
+  } finally {
+    restore();
+  }
+});
+
+test('a legal amount is left exactly alone', async () => {
+  const box = fakeElement('input', '', { value: '0.08', attrs: { min: '0.08', max: '1.53' } });
+  const raise = fakeElement('button', 'Raise');
+  const restore = installDom({ buttons: [raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'RAISE', preset: null, amount: 0.5, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(box.value, '0.5');
+    assert.deepEqual(out.clicked, ['type 0.5', 'Raise']);
+  } finally {
+    restore();
+  }
+});

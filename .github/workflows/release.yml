@@ -1,4 +1,4 @@
-# Build the installers on a tag, and attach them to a draft release.
+# Build the installers and publish them, driven by the version in package.json.
 #
 # One job per OS rather than a matrix on one runner: a Windows installer can only
 # be built on Windows and a .dmg only on macOS, so there is nothing to share
@@ -8,34 +8,133 @@
 # broken runner should not withhold a working installer for the other. What is
 # NOT here is `continue-on-error` — Krypt Scout shipped with it, and it rewrites a
 # failed job to success, so a run where every platform failed would publish an
-# empty release with a green tick and nothing to look at. `fail_on_unmatched_files`
-# below is the other half of that: a release step that finds no installers fails
-# loudly instead of quietly creating an empty draft.
+# empty release with a green tick and nothing to look at.
+#
+# ── Why this no longer uses artifacts ────────────────────────────────────────
+#
+# It used to build on each OS, upload the installers as workflow artifacts, and
+# have a third job download them and attach them to the release. That is two
+# copies of a ~77MB installer per platform per run, all of it counted against the
+# repository's Actions storage quota, all of it redundant the moment the release
+# assets exist. The quota filled up.
+#
+# Release assets do not count against Actions storage, so each build job now
+# uploads straight to the release and nothing is stored twice. `prepare` creates
+# the release first so the two build jobs are attaching to something that already
+# exists rather than racing to create it, and it also deletes the artifacts left
+# behind by every previous run, which is what reclaims the space already used.
 
 name: Release
 
 on:
+  # Automatic: any push to the default branch is a candidate. `prepare` decides
+  # whether it is actually a release by looking at the version, so ordinary
+  # commits cost one cheap job and stop there.
   push:
-    tags: ['v*']
-  # Manual runs build and upload artifacts without creating a release, which is
-  # how you check a change to this file without minting a version.
+    branches: [main, master]
   workflow_dispatch:
 
+# `actions: write` is for deleting old artifacts; `contents: write` creates the
+# tag and the release.
 permissions:
   contents: write
+  actions: write
+
+# Two releases building at once would have them fighting over the same tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Decide and create the release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Reclaim the space first, and unconditionally — a push that turns out not
+      # to be a release is still a chance to clear the backlog, and this is the
+      # only job guaranteed to run.
+      - name: Delete artifacts left by previous runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts" --jq '.artifacts[].id' || true)
+          if [ -z "$ids" ]; then echo "No artifacts stored."; exit 0; fi
+          echo "$ids" | while read -r id; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" >/dev/null 2>&1 \
+              && echo "deleted $id" || echo "could not delete $id (already gone?)"
+          done
+
+      # The version in package.json is the trigger. Bump it and the next push
+      # releases; leave it alone and pushes are free. This is deliberately not a
+      # tag trigger: the workflow creates the tag itself, and a workflow that
+      # both creates and is triggered by tags runs forever.
+      - name: Is this version already released?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$tag is already released — nothing to do. Bump the version in package.json to cut a new one."
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Releasing $tag."
+          fi
+
+      # Created empty and up front, so both build jobs upload into a release
+      # that already exists instead of each trying to create it. The tag is cut
+      # from this commit by the action.
+      - name: Create the release
+        if: steps.check.outputs.release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.check.outputs.tag }}
+          name: ${{ steps.check.outputs.tag }}
+          draft: false
+          body: |
+            Krypt Poker+ — autopilot for Stake poker.
+
+            **Windows**: `Krypt-Poker-Plus-Setup-<version>.exe`. SmartScreen will
+            say the publisher is unknown; the build is unsigned. More info →
+            Run anyway.
+
+            **macOS**: `.dmg` for Apple Silicon (`arm64`) or Intel (`x64`). The
+            app is ad-hoc signed, so Gatekeeper prompts on first open —
+            right-click → Open.
+
+            The autopilot needs a licence key from krypt.cc. Reading the table
+            and the advice HUD do not.
+
   build:
     name: ${{ matrix.os }}
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        # `files` is per-OS on purpose. When the upload was a separate job it
+        # downloaded both platforms' output and could ask for .exe, .dmg and
+        # .zip together; uploading from the build itself, a Windows runner has
+        # no .dmg to offer and `fail_on_unmatched_files` would call that a
+        # failed build. Each runner names only what it actually produces, so the
+        # guard still means "this job built nothing".
         include:
           - os: windows-latest
-            artifact: windows
+            files: release/*.exe
           - os: macos-latest
-            artifact: macos
+            files: |
+              release/*.dmg
+              release/*.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -112,44 +211,13 @@ jobs:
           echo "$out" | grep -q "RunAsNode is Disabled" || { echo "::error::RunAsNode is still enabled"; exit 1; }
           echo "$out" | grep -q "OnlyLoadAppFromAsar is Enabled" || { echo "::error::OnlyLoadAppFromAsar is off"; exit 1; }
 
-      - uses: actions/upload-artifact@v4
+      # Straight onto the release. No artifact upload anywhere in this workflow —
+      # that is the whole point of the rewrite. `fail_on_unmatched_files` is the
+      # guard that a job which built nothing cannot report success and leave the
+      # release short an installer.
+      - name: Attach installers to the release
+        uses: softprops/action-gh-release@v2
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            release/*.exe
-            release/*.dmg
-            release/*.zip
-          if-no-files-found: error
-
-  release:
-    name: Draft release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          files: |
-            dist/**/*.exe
-            dist/**/*.dmg
-            dist/**/*.zip
-          # A release with no installers in it is a failed run, not a release.
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: ${{ matrix.files }}
           fail_on_unmatched_files: true
-          body: |
-            Krypt Poker+ — autopilot for Stake poker.
-
-            **Windows**: `Krypt-Poker-Plus-Setup-<version>.exe`. SmartScreen will
-            say the publisher is unknown; the build is unsigned. More info →
-            Run anyway.
-
-            **macOS**: `.dmg` for Apple Silicon (`arm64`) or Intel (`x64`). The
-            app is ad-hoc signed, so Gatekeeper prompts on first open —
-            right-click → Open.
-
-            The autopilot needs a licence key from krypt.cc. Reading the table
-            and the advice HUD do not.

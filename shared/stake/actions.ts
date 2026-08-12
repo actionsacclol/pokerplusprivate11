@@ -610,6 +610,10 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
 
     // The amount box is resolved separately — it is an input, not a button.
     let amountInput: HTMLInputElement | null = null;
+    // The band the client will accept, read off the box itself. See the clamp
+    // at the typing step for why this is taken here rather than there.
+    let amountMin: number | null = null;
+    let amountMax: number | null = null;
     if (plan.preset === null && plan.amount !== null && plan.action !== 'FOLD' && plan.action !== 'CHECK' && plan.action !== 'CALL') {
       const inputs = Array.prototype.slice.call(
         document.querySelectorAll('input[type="text"], input[type="number"], .bet-amount input, .r-bet-input input'),
@@ -642,6 +646,23 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         return fail(
           `No amount box found, and no preset was given for ${plan.action} ${plan.amount}. Nothing was clicked.`,
         );
+      }
+
+      // What the client will accept, taken now rather than at the typing step:
+      // the box is pre-filled with the minimum raise, and the first thing
+      // `typeInto` does is clear it. Read afterwards, the best evidence of the
+      // minimum has already been erased by the act of typing.
+      const attrNum = (name: string): number | null => {
+        const raw = amountInput && amountInput.getAttribute ? amountInput.getAttribute(name) : null;
+        if (raw === null || raw === '') return null;
+        const n = parseFloat(String(raw).replace(/,/g, ''));
+        return isFinite(n) ? n : null;
+      };
+      amountMin = attrNum('min');
+      amountMax = attrNum('max');
+      if (amountMin === null) {
+        const pre = parseFloat(String((amountInput as HTMLInputElement).value || '').replace(/,/g, ''));
+        if (isFinite(pre) && pre > 0) amountMin = pre;
       }
     }
 
@@ -729,8 +750,55 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         .then(() => {
           if (s.type === 'amount') {
             if (!amountInput) return undefined;
-            return typeInto(amountInput, s.label).then(() => {
-              clicked.push(`type ${s.label}`);
+
+            // Type only what the client will take.
+            //
+            // A raise has a legal minimum — the current bet plus the last
+            // raise — and the engine sizes from its own model of the table, so
+            // the two can disagree. A straddled table is where it showed up: a
+            // 3.5bb raise is perfectly sensible arithmetic and completely
+            // illegal when the straddle has made 4bb the smallest raise there
+            // is. The client answers with a modal — "Typed value (0.07) must be
+            // from 0.08 to 1.53" — which sits over the action bar and blocks
+            // it, so the hand stalls with buttons visible and unclickable.
+            //
+            // Rounding up to the minimum is the right answer to that: a raise
+            // one big blind short of legal is still a raise, and the client's
+            // own number is definitionally correct where ours is inferred.
+            //
+            // The ceiling on that generosity is not a style choice. If the
+            // minimum is far above what the engine chose, the two are not
+            // disagreeing about rounding — something is wrong with the read,
+            // and quietly committing several times the intended amount is a
+            // worse outcome than stopping. Anything past 2.5x refuses and says
+            // both numbers.
+            let text = s.label;
+            let note = '';
+            const wanted = parseFloat(s.label);
+            if (isFinite(wanted) && wanted > 0) {
+              let v = wanted;
+              if (amountMin !== null && v < amountMin) {
+                if (amountMin > wanted * 2.5) {
+                  throw new Error(
+                    `The table's minimum ${plan.action === 'BET' ? 'bet' : 'raise'} is ${amountMin}, but ${wanted} was chosen — ` +
+                      'too far apart to be a rounding difference, so nothing was typed.',
+                  );
+                }
+                v = amountMin;
+                note = ` (the table's minimum; ${wanted} would be rejected)`;
+              }
+              if (amountMax !== null && v > amountMax) {
+                v = amountMax;
+                note = ` (the table's maximum; ${wanted} would be rejected)`;
+              }
+              // toFixed always leaves a decimal point, so stripping trailing
+              // zeros and then the point cannot eat a digit off a round number.
+              if (v !== wanted) text = v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+            }
+
+            const typed = text;
+            return typeInto(amountInput, typed).then(() => {
+              clicked.push(`type ${typed}${note}`);
             });
           }
           return pressButton(s.el as Element).then(() => {

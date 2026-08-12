@@ -66,16 +66,35 @@ export function analyseStrength(hero: Card[], board: Card[]): HandStrength {
   for (const c of all) suitCounts[suitOf(c)]++;
   for (const c of hero) heroSuits[suitOf(c)]++;
 
+  // A draw needs a card still to come. Four to a flush on a finished board is
+  // not a flush draw, it is a busted one, and the missing card is never coming.
+  //
+  // This was not academic. The draw fields fed `strongDraw` in decision.ts,
+  // which is the exemption on both anti-spew guards — "value bets clear this by
+  // equity; real draws are exempt". On the river every four-flush and every
+  // one-off straight read as a live draw, so the exemption was permanently on
+  // and the guards were disabled on the street with the biggest pots in it.
+  // What came out the other side was bets reasoned "Semi-bluff with 0 outs" —
+  // 35 of them across the recordings — including 56.5bb pushed into a finished
+  // board holding ace-high with 1% equity, called a nut flush draw.
+  //
+  // Outs were already gated this way a few lines below; only the draw flags
+  // were missed. The backdoor branch is stricter for the same reason: running
+  // two cards needs two cards left, so the turn cannot hold one either.
+  const cardsToCome = Math.max(0, 5 - board.length);
+
   let flushDraw: HandStrength['flushDraw'] = 'none';
   let flushSuit = -1;
-  for (let s = 0; s < 4; s++) {
-    if (heroSuits[s] === 0) continue;
-    if (suitCounts[s] === 4) {
-      flushDraw = 'draw';
-      flushSuit = s;
-    } else if (suitCounts[s] === 3 && board.length <= 4 && flushDraw === 'none') {
-      flushDraw = 'backdoor';
-      flushSuit = s;
+  if (cardsToCome > 0) {
+    for (let s = 0; s < 4; s++) {
+      if (heroSuits[s] === 0) continue;
+      if (suitCounts[s] === 4) {
+        flushDraw = 'draw';
+        flushSuit = s;
+      } else if (suitCounts[s] === 3 && cardsToCome >= 2 && flushDraw === 'none') {
+        flushDraw = 'backdoor';
+        flushSuit = s;
+      }
     }
   }
   if (flushDraw === 'draw' && flushSuit >= 0) {
@@ -87,7 +106,7 @@ export function analyseStrength(hero: Card[], board: Card[]): HandStrength {
 
   const rankMask = all.reduce((m, c) => m | (1 << rankOf(c)), 0);
   let straightCompleters = 0;
-  if (category < STRAIGHT) {
+  if (category < STRAIGHT && cardsToCome > 0) {
     for (let r = 0; r < 13; r++) {
       if (rankMask & (1 << r)) continue;
       if (hasStraight(rankMask | (1 << r))) straightCompleters++;

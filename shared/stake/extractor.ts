@@ -83,7 +83,7 @@ export interface RawTable {
   /** Sizing presets — "3BB", "75%", "Pot", "Max". A raise is size then confirm. */
   presets: RawButton[];
   /** The amount box, for sizes no preset offers. `label` holds its value. */
-  betInput: RawButton | null;
+  betInput: (RawButton & { min: number | null; max: number | null }) | null;
   /** The client's own reveal prompt, when it is showing one. */
   openButton: RawButton | null;
   /**
@@ -751,7 +751,25 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
 
       betScore = score;
       const b = box(inputs[i]);
-      betInput = { label: v, x: b.x, y: b.y, w: b.w, h: b.h, disabled: !!(inputs[i] as HTMLInputElement).disabled };
+      // The legal band, carried through to the read so a raise the client would
+      // have refused is visible in the recording rather than only in the modal
+      // it produced. The click path clamps against the same numbers.
+      const lim = (name: string): number | null => {
+        const raw = inputs[i].getAttribute(name);
+        if (raw === null || raw === '') return null;
+        const n = parseFloat(String(raw).replace(/,/g, ''));
+        return isFinite(n) ? n : null;
+      };
+      betInput = {
+        label: v,
+        x: b.x,
+        y: b.y,
+        w: b.w,
+        h: b.h,
+        disabled: !!(inputs[i] as HTMLInputElement).disabled,
+        min: lim('min'),
+        max: lim('max'),
+      };
     }
 
     // ── Dealer chip ───────────────────────────────────────────────────────

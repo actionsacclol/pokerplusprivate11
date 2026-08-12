@@ -72,6 +72,14 @@ test('a call priced at zero is recognised as a check', () => {
   }
   assert.ok(!CALL_ZERO_RE.test('Call0.38'));
   assert.ok(!CALL_ZERO_RE.test('Call 10'));
+
+  // A button with no amount on it at all is an unread call, not a free one.
+  // Reading it as free is silent in the one direction that costs money: it
+  // suppresses the guard whose whole job is to notice a price that went
+  // missing, and the solver goes on to play the street as though it were free.
+  for (const l of ['Call', 'call', 'CALL']) {
+    assert.ok(!CALL_ZERO_RE.test(l), `"${l}" carries no price and must not read as free`);
+  }
 });
 
 test('sizing presets are kept separate from actions', () => {

@@ -24,7 +24,8 @@ import { parseCards } from '@shared/poker/cards';
 import { assignPositions, type Position } from '@shared/poker/charts';
 import { actionSource, idleSource, type ActionOutcome, type ActionPlan, type IdleOutcome } from '@shared/stake/actions';
 import type { ActionHumanize } from '@shared/poker/humanize';
-import { CALL_RE, CALL_ZERO_RE, CHECK_RE, FOLD_RE, TABLE_URL_SIGNATURE, amountOf } from '@shared/stake/labels';
+import { FOLD_RE, TABLE_URL_SIGNATURE } from '@shared/stake/labels';
+import { readPot, readPrice } from '@shared/stake/price';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
 import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
 import * as book from './cardBook';
@@ -680,54 +681,26 @@ export async function read(heroUsername: string): Promise<DomTable> {
   else turn = 'unknown';
 
   // ── Price ───────────────────────────────────────────────────────────────
-  // The Call button carries the exact number, which is better than deriving it
-  // from bets: the client already accounts for short all-ins and side pots.
-  let toCall = 0;
-  const callBtn = raw.buttons.find((b) => CALL_RE.test(b.label) && !b.disabled);
-  const labelled = callBtn ? amountOf(callBtn.label) : null;
-  if (labelled !== null) {
-    toCall = labelled;
-  } else {
-    const maxBet = raw.seats.reduce((a, s) => Math.max(a, num(s.bet)), 0);
-    toCall = Math.max(0, maxBet - num(rawHero?.bet));
-  }
+  // Decided by the action bar, falling back to the chips only when the bar is
+  // silent — and never against it. See price.ts for why the felt loses.
+  const price = readPrice({
+    buttons: raw.buttons,
+    ours: turn === 'ours',
+    maxBet: raw.seats.reduce((a, s) => Math.max(a, num(s.bet)), 0),
+    heroBet: num(rawHero?.bet),
+  });
+  const toCall = price.toCall;
+  if (price.blocking) blocking = price.blocking;
 
-  // The pot readout usually excludes the current street's bets. Adding them
-  // matters: pot odds computed against a pot that leaves out the bet you are
-  // being asked to call are wrong in the direction that makes folds look good.
+  // The client's readout already contains the current street's bets, so adding
+  // them counted the street twice — a doubled pot preflop. See readPot.
   const streetBets = raw.seats.reduce((a, s) => a + num(s.bet), 0);
-  const potTotal = num(raw.pot) + streetBets;
+  const potTotal = readPot(num(raw.pot), streetBets);
 
   if (potTotal <= 0 && turn === 'ours') warnings.push('The pot reads as zero.');
 
-  // Cross-check the price against the buttons actually on screen.
-  //
-  // A free-looking call is the most dangerous read this app can produce: the
-  // solver treats it as a check, plays on, and every pot-odds number in the
-  // hand is wrong. That is exactly what a missed Call button caused once
-  // already, so it is now an invariant rather than a hope — if the client is
-  // offering to sell us a card and we think it costs nothing, the read is
-  // wrong and nothing downstream may use it.
-  if (turn === 'ours') {
-    const callable = raw.buttons.some((b) => !b.disabled && CALL_RE.test(b.label) && !CALL_ZERO_RE.test(b.label));
-    const foldable = raw.buttons.some((b) => !b.disabled && FOLD_RE.test(b.label));
-    const checkable = raw.buttons.some(
-      (b) => !b.disabled && (CHECK_RE.test(b.label) || CALL_ZERO_RE.test(b.label)),
-    );
-
-    if (toCall <= 0 && callable && !checkable) {
-      blocking =
-        'The client is offering a Call but the price read as zero — the action bar was not parsed correctly. ' +
-        `Buttons seen: ${raw.buttons.map((b) => b.label).join(', ') || 'none'}.`;
-    }
-    if (toCall > 0 && !callable && (checkable || !foldable)) {
-      blocking =
-        `A price of ${toCall} was read but there is no Call button on screen. ` +
-        `Buttons seen: ${raw.buttons.map((b) => b.label).join(', ') || 'none'}.`;
-    }
-    if (raw.buttons.length === 0) {
-      warnings.push('It is your turn but no action buttons could be read.');
-    }
+  if (turn === 'ours' && raw.buttons.length === 0) {
+    warnings.push('It is your turn but no action buttons could be read.');
   }
 
   // "Not yet readable", rather than "none readable": a hand caught halfway
