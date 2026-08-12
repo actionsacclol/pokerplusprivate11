@@ -74,6 +74,13 @@ jobs:
       # releases; leave it alone and pushes are free. This is deliberately not a
       # tag trigger: the workflow creates the tag itself, and a workflow that
       # both creates and is triggered by tags runs forever.
+      #
+      # A manual run overrides that, and the reason is a real failure rather
+      # than a hypothetical: when one platform builds and the other does not,
+      # the release exists with half its installers in it, and "already
+      # released" would then refuse to ever build the missing half. Recovery
+      # from a one-sided failure is either "Re-run failed jobs" on the original
+      # run, or a manual dispatch, and both have to actually rebuild.
       - name: Is this version already released?
         id: check
         env:
@@ -82,9 +89,12 @@ jobs:
           version=$(node -p "require('./package.json').version")
           tag="v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Manual run — building $tag whether or not it is already released."
+          elif gh release view "$tag" >/dev/null 2>&1; then
             echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::$tag is already released — nothing to do. Bump the version in package.json to cut a new one."
+            echo "::notice::$tag is already released — nothing to do. Bump the version in package.json to cut a new one, or run this workflow manually to rebuild it."
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Releasing $tag."
@@ -173,7 +183,38 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-        run: npm run dist -- --publish never
+        # bash on both runners so there is one retry loop rather than one per
+        # shell. Git Bash is present on the Windows images.
+        shell: bash
+        # Retried, because the failure this is here for is not a build failure.
+        # electron-builder fetches its own toolchain — the NSIS binaries on
+        # Windows, winCodeSign for signtool — from GitHub releases at pack time,
+        # and that download is the least reliable thing in the whole job. A
+        # v1.1.0 run got as far as `building target=nsis`, having already pulled
+        # Electron to 100% and run signtool, and then died on `socket hang up`
+        # reaching for NSIS. macOS built the same commit without complaint.
+        #
+        # Three attempts rather than one, because a transient socket error is
+        # not a reason to withhold a working installer, and re-running is safe:
+        # `npm run dist` re-runs vite before electron-builder, and harden.mjs
+        # marks its own output so a second pass cannot bytecode the loader it
+        # wrote on the first.
+        #
+        # It does mean a genuinely broken build is attempted three times before
+        # failing. That is the trade — a wasted ten minutes on a real failure
+        # against a coin-flip on every release.
+        run: |
+          for attempt in 1 2 3; do
+            if npm run dist -- --publish never; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Build attempt $attempt failed — retrying in 30s (electron-builder's toolchain download is the usual cause)."
+              sleep 30
+            fi
+          done
+          echo "::error::Build failed three times; this is not a transient download failure."
+          exit 1
 
       # Proof the hardening actually made it into the binary, on the machine that
       # built it. The fuses are the one protection that cannot be checked by
