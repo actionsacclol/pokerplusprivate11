@@ -1,0 +1,106 @@
+/**
+ * How the action bar's button labels are read.
+ *
+ * This is one small pile of regexes, and it lives in its own file because it
+ * is the highest-consequence guesswork in the whole browser read path. The
+ * client writes its buttons as `Fold`, `Call0.38`, `Raise0.76` — verb and
+ * amount concatenated with no separator — and an earlier version matched on
+ * the first *word*, so `Call0.38` normalised to `call038`, matched nothing,
+ * and vanished from the read. With no Call button there was no price; with no
+ * price the solver saw a free card and returned CHECK on a hand that was
+ * facing a bet.
+ *
+ * Nothing about that failure was visible in the output. It looked like a
+ * confident, well-reasoned answer to a hand nobody was playing. So the
+ * patterns are pinned by tests rather than left inline.
+ *
+ * The two things that must both hold:
+ *
+ *  - the amount is optional and need not be separated, so a bare prefix test
+ *    is required to find `Call0.38` at all; and
+ *  - the amount is anchored to the *end*, so the client's standing-instruction
+ *    checkboxes — "Fold to any bet", "Check/Fold" — are excluded. Those start
+ *    with the same verbs and clicking one sets a policy rather than taking an
+ *    action.
+ */
+
+/** Trailing currency-and-digits, optional. Shared by every action pattern. */
+const AMOUNT = '\\s*[$€£]?\\s*[0-9.,]*$';
+
+export const FOLD_RE = new RegExp('^fold' + AMOUNT, 'i');
+export const CHECK_RE = new RegExp('^check' + AMOUNT, 'i');
+export const CALL_RE = new RegExp('^call' + AMOUNT, 'i');
+export const RAISE_RE = new RegExp('^(raise|bet|all[\\s-]?in)' + AMOUNT, 'i');
+/**
+ * The all-in button on its own.
+ *
+ * `RAISE_RE` already covers it, because a shove is a raise. This is the narrow
+ * version, for the one case where the distinction matters: a call that costs
+ * more than is left in front of you is labelled "All in" rather than "Call", so
+ * a hand whose only way to continue is to put the stack in has no Call button
+ * on screen at all, and a click looking for one finds nothing.
+ */
+export const ALL_IN_RE = new RegExp('^all[\\s-]?in' + AMOUNT, 'i');
+export const ACTION_RE = new RegExp('^(fold|check|call|bet|raise|all[\\s-]?in)' + AMOUNT, 'i');
+
+/** A call priced at nothing is a check wearing another label. */
+export const CALL_ZERO_RE = /^call\s*[$€£]?\s*0*([.,]0+)?$/i;
+
+/**
+ * Sizing presets: an amount rather than an action. A raise is size then confirm.
+ *
+ * `1/2` and `3/4` are here because plenty of clients write pot fractions the way
+ * a player says them rather than as a percentage. A preset that does not match
+ * lands in the *action* bucket instead, where it is neither clickable as a size
+ * nor meaningful as a move.
+ */
+export const PRESET_RE =
+  /^(max|pot|all[\s-]?in|shove|jam|[0-9]+\s*\/\s*[0-9]+(\s*pot)?|[0-9]+(\.[0-9]+)?\s*(bb|%)(\s*pot)?|[0-9]+(\.[0-9]+)?x)$/i;
+
+export const OPEN_RE = /^(open|show\s*cards?|reveal)$/i;
+
+/**
+ * The "Deal Option" prompt, offered when the money is in and cards are still to
+ * come: run the board once, or split the pot into equal parts and run it
+ * several times.
+ *
+ * Deliberately *not* matching a bare "Yes" or "No". Those words appear on
+ * confirmation dialogs all over a page, and a pattern loose enough to catch
+ * them is a pattern that answers questions nobody asked. Every wording here is
+ * one only this prompt uses.
+ *
+ * The choice itself is EV-neutral — the sub-pots are dealt from the same
+ * remaining deck, so equity does not move — and only lowers variance. That is
+ * what makes it safe to answer unattended at all.
+ */
+/**
+ * The client's "are you sure?" on a fold.
+ *
+ * Unanchored, because the dialog's text runs on — "You may check. Are you sure
+ * you want to fold?" — and matching the whole of it would mean tracking the
+ * client's copywriting. The question is the part that identifies it.
+ *
+ * A dialog is not an action bar, so its Fold and Check must never be resolved
+ * as ordinary buttons: the modal's Fold *confirms* a fold already begun, and
+ * clicking it as though starting one is how a single decision becomes two.
+ */
+export const CONFIRM_FOLD_RE = /are\s+you\s+sure.*\bfold\b/i;
+
+export const DEAL_ACCEPT_RE =
+  /^(run\s*it\s*(twice|thrice|[2-9]\s*times?)|run\s*(twice|thrice|[2-9]\s*times?)|accept(\s*deal)?|agree)$/i;
+export const DEAL_DECLINE_RE = /^(decline(\s*deal)?|reject|run\s*(it\s*)?once|no\s*deal)$/i;
+
+/**
+ * The number on a button, in table currency.
+ *
+ * Returns null rather than 0 when there is no amount: the difference between
+ * "this button has no price on it" and "this button is free" is the whole bug
+ * described above, and a caller that cannot tell them apart will reintroduce
+ * it.
+ */
+export function amountOf(label: string): number | null {
+  const m = /([0-9][0-9.,]*)/.exec(label.replace(/,/g, ''));
+  if (!m) return null;
+  const v = parseFloat(m[1]);
+  return Number.isFinite(v) ? v : null;
+}

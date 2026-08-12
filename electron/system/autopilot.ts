@@ -1,0 +1,2015 @@
+/**
+ * The unattended loop: read, solve, act, wait.
+ *
+ * The engine already does read-and-solve; the only new thing here is that
+ * nobody presses a key between the answer and the action. That one change
+ * moves every failure from "the advice looked odd, I ignored it" to "chips
+ * moved and nobody saw it", so this file is mostly about the conditions under
+ * which it refuses to act.
+ *
+ * The rule throughout is **stop, never improvise**. A read it cannot trust, a
+ * button it cannot find, a card it cannot name, a size no preset matches — all
+ * of them halt the loop with a reason rather than picking something close.
+ * Anything else quietly plays a strategy the solver never chose.
+ *
+ * The other thing nobody does between the answer and the action is *hesitate*,
+ * and a loop that never hesitates has a rhythm no person has. Humanisation
+ * (shared/poker/humanize.ts) supplies the pauses: how long to sit on this
+ * particular decision, how much to jitter the next read, when to get up and
+ * make a coffee. It changes timing and, within a clamped margin, the roundness
+ * of a typed bet — never which action gets taken. `decide()` still owns that.
+ */
+
+import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomTable } from '@shared/types';
+import { isValidCardSet, parseCards } from '@shared/poker/cards';
+import { tuningFor } from '@shared/poker/profiles';
+import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
+import type { ObservedVillain, Position } from '@shared/poker/charts';
+import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
+import {
+  actionHumanize,
+  breakDurationMs,
+  idleProfile,
+  jitterSizeBB,
+  makeRng,
+  nextBreakAfter,
+  pickMixed,
+  pollDelay,
+  shapeLimit,
+  shouldDodgePreset,
+  shouldTimeOutFold,
+  thinkTime,
+  type Rng,
+} from '@shared/poker/humanize';
+import { ALL_IN_RE, CALL_RE, CALL_ZERO_RE, CHECK_RE, RAISE_RE } from '@shared/stake/labels';
+import { matchBlockedOpponent } from './blocklist';
+import * as history from './handHistory';
+import * as license from './license';
+import { logger } from './logger';
+import * as opponents from './opponents';
+import * as runHistory from './runHistory';
+import * as overlay from './overlay';
+import * as recorder from './recorder';
+import * as stakeTable from './stakeTable';
+import * as thoughtHud from './thoughtHud';
+
+type Emit = (state: AutopilotState) => void;
+type EmitThought = (thought: AutopilotThought) => void;
+
+let emit: Emit = () => {};
+let emitThought: EmitThought = () => {};
+let settingsRef: () => AppSettings = () => ({}) as AppSettings;
+
+let running = false;
+let timer: NodeJS.Timeout | null = null;
+let busy = false;
+
+let startedAt = 0;
+let startStackBB = 0;
+let lastStackBB = 0;
+let handsPlayed = 0;
+let actionsTaken = 0;
+let lastAction = '';
+let stopReason: AutopilotStop | null = null;
+/**
+ * The current run's row in the run history, or null when there is none.
+ *
+ * Held so `halt()` closes the run it actually opened. Matching on "the newest
+ * run" instead would be wrong the moment a stop lands after the next run has
+ * begun — which is exactly what a restart does.
+ */
+let runId: string | null = null;
+
+/**
+ * Mid-run licence re-check, throttled.
+ *
+ * Five minutes: often enough that a revoked key stops a run promptly, rare
+ * enough that a loop running several times a second is not verifying an Ed25519
+ * signature off disk on every pass.
+ */
+const LICENCE_RECHECK_MS = 5 * 60 * 1000;
+let lastLicenceCheck = 0;
+/** Signature of the spot last acted on, so one turn is never acted on twice. */
+let actedSignature = '';
+/**
+ * Whether hero put in the last raise before the flop, for the hand in progress.
+ *
+ * Not readable from a snapshot of the table — by the flop the client has swept
+ * the preflop bets into the pot and there is nothing on screen that says who
+ * raised. But the loop *made* that decision, so it is the one thing here that
+ * can simply be remembered. Postflop it is most of the difference between a bet
+ * that should be made most of the time and one that barely should at all.
+ */
+let heroRaisedPreflop = false;
+/**
+ * Who put in the last raise before the flop, remembered for the same reason as
+ * `heroRaisedPreflop`: nothing on screen says so once the flop is out. It used
+ * to be inferred postflop from "is there a bet to call right now", which
+ * modelled a preflop caller who check-raised hero as holding an opening range
+ * they never represented.
+ */
+let preflopAggressor: 'hero' | 'villain' | 'none' = 'none';
+/**
+ * The last postflop street hero bet or raised on, for barrel memory: a story
+ * that started on the flop is cheaper to keep telling on the turn.
+ */
+let heroBetStreet: '' | 'flop' | 'turn' | 'river' = '';
+/**
+ * Hero's preflop raise was itself a re-raise, so anyone still in called a
+ * 3-bet — a range a fraction the width of an ordinary caller's, and the
+ * difference between 70% equity and 35% on the same board.
+ */
+let heroThreeBetPreflop = false;
+/**
+ * Hero's position, locked for the duration of the hand.
+ *
+ * Positions cannot change mid-hand, but the dealer-button read can and does —
+ * one recorded hand read BB, then SB, then BB across its three decisions, and
+ * every wrong read is a wrong chart. The first decision of a hand fixes the
+ * position (after the invariant corrections below) and the rest of the hand
+ * reuses it. Keyed by the hole cards so a stale lock cannot leak into the
+ * next hand even if the boundary reset is missed.
+ */
+let positionLock: { cards: string; position: Position } | null = null;
+/**
+ * A deal prompt this run has decided to let expire.
+ *
+ * The loop passes several times a second and the prompt sits there for five,
+ * so a decision not to answer has to be remembered. Re-rolling it every pass
+ * would draw again and again until one of the draws said "answer it" — which
+ * is not a 5% chance of leaving it, it is a near-certainty of answering it a
+ * couple of seconds late.
+ */
+let dealPromptLeft = false;
+/**
+ * The last table read, kept so a halt can photograph the spot that caused it.
+ *
+ * By the time `halt()` runs, the read that went wrong is three stack frames
+ * away — and it is the only thing that explains the halt. Holding the most
+ * recent one costs a reference and turns "the click did not land" into a
+ * snapshot with the client's actual markup in it.
+ */
+let lastTable: DomTable | null = null;
+
+/**
+ * The session's random stream. Seeded once at `start()` so a run can be
+ * replayed exactly — a timing model you cannot reproduce is one you cannot
+ * debug when it does something strange.
+ */
+let rng: Rng = makeRng(0);
+/** Epoch ms until which the loop is deliberately sitting out. 0 means not. */
+let pausedUntil = 0;
+let breaksTaken = 0;
+/** Hands remaining before the next break. `Infinity` when breaks are off. */
+let handsUntilBreak = Infinity;
+let lastThinkMs = 0;
+let lastThinkKind: AutopilotState['lastThinkKind'] = '';
+let mixedActions = 0;
+let foldTimeouts = 0;
+/** Hands left of the wobble after a pot that hurt. */
+let tiltHandsLeft = 0;
+/** Hero's stack when the current hand began, so a big loss can be spotted. */
+let handStartStackBB = 0;
+/**
+ * The limits this session actually runs to. Shaped down from the settings once
+ * at `start()`, so two sessions with the same configuration do not both stop on
+ * the same round number.
+ */
+let shapedMaxHands = 0;
+let shapedMaxMinutes = 0;
+/** Table currency per big blind, so the UI can show money as well as blinds. */
+let chipsPerBB = 0;
+/**
+ * What the loop is currently waiting for.
+ *
+ * Most passes end in an early return — not our turn, cards not readable, this
+ * spot already acted on — and every one of them used to be silent. "Running"
+ * with nothing else on screen is indistinguishable from broken, which is what
+ * it looked like when the Open prompt went unclicked.
+ */
+let waitingOn = '';
+/** Consecutive passes where it was our turn and the cards would not read. */
+let faceDownPasses = 0;
+/** Consecutive passes where it was our turn and no action bar was found. */
+let noButtonPasses = 0;
+/** Run-it-twice prompts answered this session. */
+let dealPromptsAnswered = 0;
+/** Session tallies, for the stats strip on the HUD. */
+let preflopSpots = 0;
+let preflopFolds = 0;
+let preflopVpip = 0;
+let byAction: Record<string, number> = {};
+
+export function init(emitter: Emit, getSettings: () => AppSettings, onThought: EmitThought = () => {}): void {
+  emit = emitter;
+  settingsRef = getSettings;
+  emitThought = onThought;
+}
+
+/**
+ * Say what it is doing, as it does it.
+ *
+ * Every one of these was already a `logger.warn`. The difference is that a log
+ * line is read afterwards and a thought is read *during* — which is the only
+ * time it is any use to know that an unattended loop has been folding every
+ * turn for twenty hands.
+ *
+ * Deliberately not called on every pass. Most passes are "still not our turn",
+ * and a console that says so once a second is one nobody reads.
+ */
+function note(thought: Omit<AutopilotThought, 'id' | 'at'>): void {
+  thoughtHud.publish(thought, emitThought);
+}
+
+export function state(): AutopilotState {
+  return {
+    running,
+    startedAt: startedAt || null,
+    handsPlayed,
+    actionsTaken,
+    startStackBB,
+    currentStackBB: lastStackBB,
+    netBB: lastStackBB - startStackBB,
+    chipsPerBB,
+    lastAction,
+    stopReason,
+    pausedUntil: pausedUntil > Date.now() ? pausedUntil : null,
+    breaksTaken,
+    lastThinkMs,
+    lastThinkKind,
+    mixedActions,
+    foldTimeouts,
+    tiltHandsLeft,
+    shapedMaxHands,
+    shapedMaxMinutes,
+    waitingOn,
+    dealPromptsAnswered,
+    preflopSpots,
+    preflopFolds,
+    preflopVpip,
+    byAction: { ...byAction },
+  };
+}
+
+function push(): void {
+  const snapshot = state();
+  emit(snapshot);
+  // The HUDs are separate windows and get no renderer events of their own, so
+  // the stats strip would sit frozen at zero without this.
+  overlay.publishState(snapshot);
+  thoughtHud.publishState(snapshot);
+}
+
+function halt(kind: AutopilotStop['kind'], message: string): void {
+  stopReason = { kind, message, at: Date.now() };
+  running = false;
+  pausedUntil = 0;
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  logger.warn(`[autopilot] stopped — ${message}`);
+  note({ kind: 'stop', headline: `Stopped — ${kind}`, detail: [message], tone: kind === 'manual' ? 'neutral' : 'bad' });
+
+  recorder.write('stop', { kind, message, handsPlayed, actionsTaken, netBB: lastStackBB - startStackBB });
+  // Everything except a manual stop is something that needs explaining later,
+  // and the explanation is on screen right now. Deliberately not awaited: a
+  // halt has to be immediate, and the snapshot lands a moment afterwards.
+  if (kind !== 'manual' && kind !== 'stop-win' && kind !== 'hand-limit' && kind !== 'time-limit') {
+    void recorder.snapshot(kind, { message }, lastTable, stakeTable.screenshot);
+  }
+  recorder.stop({ reason: message, kind });
+
+  // Close the run's row with the tallies as they stand. Before recorder.stop()
+  // would be equally correct; after it keeps the two in the same order they were
+  // opened, and neither can throw into the other.
+  if (runId) {
+    runHistory.finish(runId, {
+      endedAt: Date.now(),
+      hands: handsPlayed,
+      actions: actionsTaken,
+      endStackBB: lastStackBB,
+      netBB: lastStackBB - startStackBB,
+      chipsPerBB,
+      breaksTaken,
+      mixedActions,
+      stopKind: kind,
+      stopMessage: message,
+    });
+    runId = null;
+  }
+
+  opponents.commit();
+  opponents.save();
+  push();
+}
+
+/**
+ * Arm the next pass.
+ *
+ * A fixed `setInterval` is the loop's most mechanical property — a read
+ * landing on the same millisecond offset forever — so the gap is drawn fresh
+ * each time and the next pass is only scheduled once the previous one is done.
+ * That also removes the overlapping-tick case the `busy` flag was covering.
+ */
+function schedule(): void {
+  if (!running) return;
+  const cfg = settingsRef().autopilot;
+  timer = setTimeout(() => void tick(), pollDelay(cfg.intervalMs, cfg.humanize, rng));
+}
+
+export function stop(reason = 'Stopped by you.'): void {
+  if (!running) return;
+  halt('manual', reason);
+}
+
+export interface StartResult {
+  ok: boolean;
+  message: string;
+}
+
+export async function start(): Promise<StartResult> {
+  if (running) return { ok: false, message: 'Already running.' };
+
+  const settings = settingsRef();
+  const cfg = settings.autopilot;
+
+  if (!stakeTable.isConnected()) {
+    return { ok: false, message: 'Not connected to a table. Connect on the Browser page first.' };
+  }
+  if (!settings.tableUsername.trim()) {
+    return { ok: false, message: 'Set your table username in Settings — the loop has to know which seat is yours.' };
+  }
+
+  // The licence, checked here as well as in the IPC handler that called us.
+  //
+  // Not redundancy for its own sake: `start()` is also reachable from anything
+  // else in the main process, and a gate that exists at exactly one call site
+  // is a gate with exactly one line to delete. This one reads the stored token
+  // directly rather than accepting the caller's word that it already checked.
+  if (!(await license.isLicensed())) {
+    return { ok: false, message: 'No active licence on this machine. Enter your key in Settings.' };
+  }
+
+  // Read once before arming, so the session baseline is a real number and a
+  // broken read is caught while nothing is at stake.
+  let table: DomTable;
+  try {
+    table = await stakeTable.read(settings.tableUsername);
+  } catch (err) {
+    return { ok: false, message: `Could not read the table: ${(err as Error).message}` };
+  }
+  if (table.heroIndex < 0) {
+    return { ok: false, message: `No seat named "${settings.tableUsername}" at this table.` };
+  }
+  if (table.bigBlind <= 0) {
+    return { ok: false, message: 'Could not read the blinds, so every size would be guesswork.' };
+  }
+
+  startedAt = Date.now();
+  // start() has just verified the licence, so the first mid-run re-check is due
+  // an interval from now rather than on the very first pass.
+  lastLicenceCheck = Date.now();
+  startStackBB = table.heroStackBB;
+  lastStackBB = table.heroStackBB;
+  handsPlayed = 0;
+  actionsTaken = 0;
+  lastAction = '';
+  stopReason = null;
+  actedSignature = '';
+  heroRaisedPreflop = false;
+  preflopAggressor = 'none';
+  heroBetStreet = '';
+  heroThreeBetPreflop = false;
+  positionLock = null;
+  dealPromptLeft = false;
+  pausedUntil = 0;
+  breaksTaken = 0;
+  lastThinkMs = 0;
+  lastThinkKind = '';
+  mixedActions = 0;
+  foldTimeouts = 0;
+  tiltHandsLeft = 0;
+  handStartStackBB = table.heroStackBB;
+  chipsPerBB = table.chipsPerBB;
+  waitingOn = '';
+  faceDownPasses = 0;
+  noButtonPasses = 0;
+  dealPromptsAnswered = 0;
+  preflopSpots = 0;
+  preflopFolds = 0;
+  preflopVpip = 0;
+  byAction = {};
+  running = true;
+
+  // Seed 0 means "different every session"; anything else replays one exactly.
+  // The seed is logged either way, so a run that did something odd can be
+  // reproduced from the log rather than guessed at.
+  const seed = cfg.humanize.seed || (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
+  rng = makeRng(seed);
+  handsUntilBreak = nextBreakAfter(cfg.humanize, rng);
+  shapedMaxHands = shapeLimit(cfg.maxHands, cfg.humanize, rng);
+  shapedMaxMinutes = shapeLimit(cfg.maxMinutes, cfg.humanize, rng);
+
+  schedule();
+  logger.warn(
+    `[autopilot] started — ${table.dealtIn}-handed, stack ${table.heroStackBB.toFixed(1)}bb, ` +
+      `stop-loss ${cfg.stopLossBB}bb, stop-win ${cfg.stopWinBB}bb, ` +
+      `max ${shapedMaxHands} hands / ${shapedMaxMinutes} min (shaped from ${cfg.maxHands} / ${cfg.maxMinutes})`,
+  );
+  logger.warn(
+    cfg.humanize.enabled
+      ? `[autopilot] humanised — seed ${seed}, think ~${cfg.humanize.baseThinkMs}ms base, ` +
+          `poll ±${Math.round(cfg.humanize.pollJitterPct * 100)}%, size ±${Math.round(cfg.humanize.sizeJitterPct * 100)}%, ` +
+          `breaks ${cfg.humanize.breakEveryHands > 0 ? `every ~${cfg.humanize.breakEveryHands} hands` : 'off'}, ` +
+          `fold-timeouts ${Math.round(cfg.humanize.foldTimeoutChance * 100)}%`
+      : `[autopilot] humanisation off — fixed ${cfg.actionDelayMs}ms delay`,
+  );
+  logger.warn(
+    cfg.mix.enabled
+      ? `[autopilot] mixing on — up to ${Math.round(cfg.mix.maxFrequency * 100)}% of eligible spots, ` +
+          `costing at most ${cfg.mix.maxCostBB}bb, pots under ${cfg.mix.maxPotBB}bb, ` +
+          `folds ${cfg.mix.allowFold ? 'allowed' : 'blocked'}, raises ${cfg.mix.allowAggression ? 'allowed' : 'blocked'}`
+      : '[autopilot] mixing off — the best line, every time',
+  );
+  // Open the console alongside, if it is wanted. A thought stream nobody can
+  // see is the same as no thought stream, and remembering to open it by hand
+  // every session is the kind of step that gets skipped exactly when something
+  // is going wrong.
+  if (settings.thoughtHud.enabled) thoughtHud.show(settings);
+
+  const sessionId = recorder.start({
+    table: table.tableId,
+    seats: table.dealtIn,
+    stackBB: table.heroStackBB,
+    blinds: `${table.smallBlind}/${table.bigBlind}`,
+    chipsPerBB: table.chipsPerBB,
+    hero: settings.tableUsername,
+    style: settings.style,
+    tuning: tuningFor(settings),
+    limits: {
+      maxHands: shapedMaxHands,
+      maxMinutes: shapedMaxMinutes,
+      stopLossBB: cfg.stopLossBB,
+      stopWinBB: cfg.stopWinBB,
+      allowAllIn: cfg.allowAllIn,
+    },
+    humanize: cfg.humanize.enabled ? { seed, preset: 'custom' } : null,
+    mix: cfg.mix.enabled ? { maxFrequency: cfg.mix.maxFrequency, maxCostBB: cfg.mix.maxCostBB } : null,
+  });
+
+  // The run as a row, so the History tab has something to show for the next six
+  // hours. Shares the recorder's id, so the row points at the session folder
+  // holding the full trace. Null only when the recorder could not open its file,
+  // in which case there is nothing to join to and the run goes unlisted rather
+  // than listed under an id that leads nowhere.
+  runId = sessionId;
+  if (runId) {
+    runHistory.begin({
+      id: runId,
+      startedAt,
+      startStackBB: table.heroStackBB,
+      chipsPerBB: table.chipsPerBB,
+      seats: table.dealtIn,
+      blinds: `${table.smallBlind}/${table.bigBlind}`,
+    });
+  }
+
+  note({
+    kind: 'read',
+    headline: `Started — ${table.dealtIn}-handed, ${table.heroStackBB.toFixed(1)}bb`,
+    detail: [
+      `stopping at ${shapedMaxHands} hands or ${shapedMaxMinutes} min, ${cfg.stopLossBB}bb down or ${cfg.stopWinBB}bb up`,
+      cfg.humanize.enabled ? `humanised, seed ${seed}` : 'humanisation off',
+      cfg.mix.enabled ? `mixing up to ${Math.round(cfg.mix.maxFrequency * 100)}%` : 'mixing off',
+    ],
+    tone: 'good',
+  });
+  push();
+  return { ok: true, message: 'Autopilot running. Press the panic hotkey or Stop at any time.' };
+}
+
+/** Keep the log readable: raw floats put fourteen decimals on every pot. */
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+/** One pass. Never throws: an unhandled error in a loop is an unattended crash. */
+async function tick(): Promise<void> {
+  if (!running || busy) return;
+  busy = true;
+  const settings = settingsRef();
+  const cfg = settings.autopilot;
+
+  try {
+    let table = await stakeTable.read(settings.tableUsername);
+    lastTable = table;
+    // Every pass, not just the ones where it is hero's turn. Most of what
+    // there is to learn about the other players happens while hero waits.
+    opponents.observe(table);
+    // And the raw table alongside the running read, for the same reason but
+    // without the interpretation: `observe` keeps what this app currently knows
+    // how to use, `frame` keeps what was on screen.
+    recorder.frame(table);
+
+    if (table.heroIndex >= 0) lastStackBB = table.heroStackBB;
+    // Re-read every pass: moving to a different stake mid-session would
+    // otherwise keep converting the money at the old table's blinds.
+    if (table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
+
+    // ── Blocked players ────────────────────────────────────────────────────
+    //
+    // Checked every pass rather than only on hero's turn, so the loop leaves the
+    // moment a blocked opponent is dealt in — before it acts, not after. Only
+    // the other seats are examined, so blocking your own table name never stops
+    // your own run.
+    const blocked = matchBlockedOpponent(table.seats, cfg.blockedPlayers);
+    if (blocked) {
+      halt('blocked-player', blocked.message);
+      return;
+    }
+
+    // ── Licence, mid-run ──────────────────────────────────────────────────
+    //
+    // Deliberately the OFFLINE check, not the server one. A run that has
+    // started should not be yanked off a table because the network hiccuped —
+    // that would cost the user a seat and possibly a hand. This only notices
+    // the two things that genuinely mean "stop": the token expiring, and the
+    // heartbeat having cleared it after a 403 (revoked key, or the seat
+    // released from another machine).
+    //
+    // Throttled because it reads a file and verifies a signature, and the loop
+    // runs several times a second. A revocation landing up to five minutes late
+    // is fine — the heartbeat interval is already thirty.
+    if (Date.now() - lastLicenceCheck > LICENCE_RECHECK_MS) {
+      lastLicenceCheck = Date.now();
+      if (!(await license.isLicensed())) {
+        halt('error', 'Licence is no longer valid — stopping. Re-activate it in Settings.');
+        return;
+      }
+    }
+
+    // ── Session limits ────────────────────────────────────────────────────
+    const net = lastStackBB - startStackBB;
+    if (cfg.stopLossBB > 0 && net <= -cfg.stopLossBB) {
+      halt('stop-loss', `Down ${Math.abs(net).toFixed(1)}bb, at the ${cfg.stopLossBB}bb stop-loss.`);
+      return;
+    }
+    if (cfg.stopWinBB > 0 && net >= cfg.stopWinBB) {
+      halt('stop-win', `Up ${net.toFixed(1)}bb, at the ${cfg.stopWinBB}bb stop-win.`);
+      return;
+    }
+    // Against the shaped limits, not the configured ones — a session that stops
+    // at exactly the round number every time is a signature in its own right.
+    // Shaping only ever trims, so this can never overrun what was asked for.
+    if (shapedMaxHands > 0 && handsPlayed >= shapedMaxHands) {
+      halt('hand-limit', `Played ${handsPlayed} hands, at this session's ${shapedMaxHands}-hand limit.`);
+      return;
+    }
+    if (shapedMaxMinutes > 0 && Date.now() - startedAt >= shapedMaxMinutes * 60_000) {
+      halt('time-limit', `Ran for ${shapedMaxMinutes} minutes, at this session's limit.`);
+      return;
+    }
+
+    // A break that has run its course. Cleared here rather than where it is
+    // consulted, so the state the UI polls stops saying "on a break" the moment
+    // it is over instead of at the next turn.
+    if (pausedUntil && pausedUntil <= Date.now()) {
+      pausedUntil = 0;
+      logger.warn('[autopilot] back from the break');
+      push();
+    }
+
+    // ── Clear the fold confirmation ───────────────────────────────────────
+    //
+    // The client asks before a fold it thinks you will regret, and while it is
+    // asking it covers the action bar — so this has to be answered before
+    // anything else, or the loop sits looking at buttons it cannot press.
+    //
+    // When it says a check is available, take it. That is not a preference: a
+    // free check keeps every hand's equity and costs nothing, so folding
+    // instead can only lose. The solver no longer produces those folds, which
+    // makes this the second line of defence rather than the first — but it is
+    // also the client telling us plainly that a spot was got wrong, so it says
+    // so in the log.
+    if (table.confirmFold) {
+      const check = table.confirmFold.canCheck;
+      if (check) {
+        logger.warn('[autopilot] the client offered a free check on a fold — taking the check');
+      }
+      await new Promise((r) => setTimeout(r, Math.round(250 + rng() * 700)));
+      if (!running) return;
+      const answer = await stakeTable.act({
+        action: check ? 'CONFIRM-CHECK' : 'CONFIRM-FOLD',
+        preset: null,
+        amount: null,
+        dryRun: false,
+        human: actionHumanize(cfg.humanize, rng),
+      });
+      // The signature is already recorded from the click that opened this
+      // dialog, so the spot will not be acted on twice either way.
+      if (answer.ok) {
+        lastAction = `${check ? 'CHECK' : 'FOLD'} — confirmed`;
+        note({
+          kind: 'act',
+          headline: check ? 'Took the free check the client offered' : 'Confirmed the fold',
+          tone: check ? 'warn' : 'neutral',
+          detail: check ? ['the client asked, which means a fold here would have been for nothing'] : undefined,
+        });
+      } else {
+        logger.warn(`[autopilot] could not answer the fold confirmation — ${answer.message}`);
+      }
+      waitingOn = 'Answering the fold confirmation.';
+      push();
+      return;
+    }
+
+    // ── Answer the deal prompt ────────────────────────────────────────────
+    //
+    // First, because it is a modal sitting over the table: nothing else can be
+    // acted on until it is gone, and it closes itself after about five seconds.
+    //
+    // The think model does not apply here and must not. A tank draws up to
+    // twelve seconds, which would miss the window every time — and unlike a
+    // fold left to the clock, letting this one lapse is not the same as
+    // answering it. So the pause is its own small bounded one: long enough not
+    // to be instant, far short of the timer.
+    // The prompt is gone, so whatever was decided about the last one is spent.
+    if (!table.dealOptions) dealPromptLeft = false;
+
+    if (table.dealOptions && cfg.dealOption !== 'leave' && !dealPromptLeft) {
+      // `mixed` draws the answer rather than repeating one. Mostly take the
+      // extra run — the variance really is worth having if the rest of this is
+      // working — sometimes decline, and once in a while do what most of the
+      // table does with a five-second prompt, which is miss it.
+      const roll = cfg.dealOption === 'mixed' ? rng() : -1;
+      if (roll >= 0.95) {
+        dealPromptLeft = true;
+        recorder.write('deal-option', { answered: 'left-to-the-clock', mode: cfg.dealOption });
+        logger.warn('[autopilot] deal option: leaving this one to the clock');
+        note({
+          kind: 'wait',
+          headline: 'Left the deal prompt alone',
+          detail: ['answering every one of these the same way is a tell, and the choice is EV-neutral'],
+          tone: 'neutral',
+        });
+        waitingOn = 'Letting the deal prompt expire.';
+        push();
+        return;
+      }
+      const accept = cfg.dealOption === 'mixed' ? roll < 0.8 : cfg.dealOption === 'accept';
+      const label = accept ? table.dealOptions.accept : table.dealOptions.decline;
+      if (label) {
+        // A wider spread than the old flat 300–1400ms, still comfortably inside
+        // the prompt's own five-second clock.
+        await new Promise((r) => setTimeout(r, Math.round(400 + rng() * 2600)));
+        if (!running) return;
+        const answer = await stakeTable.act({
+          action: accept ? 'DEAL-ACCEPT' : 'DEAL-DECLINE',
+          preset: null,
+          amount: null,
+          dryRun: false,
+          human: actionHumanize(cfg.humanize, rng),
+        });
+        if (answer.ok) {
+          dealPromptsAnswered++;
+          recorder.write('deal-option', { answered: accept ? 'accept' : 'decline', label, mode: cfg.dealOption });
+          note({
+            kind: 'act',
+            headline: accept ? 'Running it twice' : 'Declined the extra run',
+            detail: ['equity is unchanged either way — this only moves variance'],
+            tone: 'neutral',
+          });
+          lastAction = `Deal option — ${answer.clicked.join(' → ')}`;
+          logger.warn(`[autopilot] deal option: ${accept ? 'running it again' : 'declined'} (${label})`);
+        } else {
+          // Not a halt. The prompt answers itself when the clock runs out, the
+          // hand plays on either way, and stopping a session over a variance
+          // preference would be the wrong trade.
+          logger.warn(`[autopilot] could not answer the deal prompt — ${answer.message}`);
+        }
+        waitingOn = 'Answering the deal option.';
+        push();
+        return;
+      }
+    }
+
+    // ── Turn the cards over ───────────────────────────────────────────────
+    //
+    // Before the turn check, and deliberately so. This client deals face down
+    // behind its own Open prompt, and a person clicks that the moment the hand
+    // arrives rather than waiting for the action to reach them. Gating it on
+    // "is it our turn" meant the prompt was never reached until the action
+    // arrived, and by then the loop bailed out on the face-down cards — so it
+    // sat there, running, doing nothing, waiting for cards that were never
+    // going to turn over on their own.
+    // `cardsFaceDown` counts card-back elements *inside hero's seat*, and this
+    // client does not put them there — hero's own cards live in a separate
+    // widget at the bottom of the table with the Open prompt beside it. So the
+    // seat can look perfectly fine while the hand is still shut, and gating the
+    // click on that flag meant it was never even attempted.
+    //
+    // The honest test is simply "a hand is live and I cannot read my two
+    // cards". That holds wherever the client chooses to draw them.
+    // Either signal is enough: the prompt is on screen, or the cards cannot be
+    // read. Neither one alone has proved reliable on this client.
+    if ((table.openButton !== null || !heroCardsReadable(table)) && settings.autoOpenCards) {
+      if (await stakeTable.clickOpen(actionHumanize(cfg.humanize, rng))) {
+        table = await stakeTable.read(settings.tableUsername);
+      }
+    }
+
+    // The two hole cards turn over a beat apart, so a read can genuinely catch
+    // one face up and one still a card back. That is a timing artefact, not a
+    // failure — waiting out the animation costs a few hundred milliseconds.
+    // Bounded, because a card that never turns is a different problem.
+    for (let attempt = 0; attempt < 2 && !heroCardsReadable(table); attempt++) {
+      await new Promise((r) => setTimeout(r, 350));
+      table = await stakeTable.read(settings.tableUsername);
+    }
+
+    // ── Is there anything to do? ──────────────────────────────────────────
+    if (table.turn !== 'ours') {
+      waitingOn = heroCardsReadable(table) ? 'Waiting for your turn.' : 'Turning your cards over.';
+      // A hand ending is the only reliable place to count one.
+      if (table.turn === 'no-hand' && actedSignature) {
+        handsPlayed++;
+        actedSignature = '';
+        // Settle first, clear after. The initiative flag used to be cleared on
+        // the line above this call, so every hand event ever recorded said
+        // hero was never the aggressor — which zeroed the c-bet and WWSF stats
+        // this log exists to measure.
+        settleHand(cfg);
+        heroRaisedPreflop = false;
+        preflopAggressor = 'none';
+        heroBetStreet = '';
+        heroThreeBetPreflop = false;
+        positionLock = null;
+        maybeTakeBreak(cfg);
+        push();
+      }
+
+      // Nothing to decide, so this is where a cursor exists. Not during a
+      // break — somebody who has got up from the desk is not moving the mouse.
+      if (!pausedUntil) {
+        const drift = idleProfile(cfg.humanize, rng);
+        if (drift) await stakeTable.idle(drift);
+      }
+      return;
+    }
+
+    // Sitting out. The session limits above still run every pass, so a break
+    // never outlives a stop-loss — it only skips the acting.
+    if (pausedUntil) {
+      waitingOn = 'On a break.';
+      return;
+    }
+
+    // It is our turn and the cards are still not readable. A few passes of this
+    // is the reveal animation; a lot of it is a prompt nobody is going to click,
+    // and spinning silently on that is exactly how this looked like it had
+    // simply stopped working.
+    if (!heroCardsReadable(table)) {
+      faceDownPasses++;
+      waitingOn = 'Your cards are still face down.';
+      if (faceDownPasses >= 5) {
+        halt(
+          'bad-read',
+          settings.autoOpenCards
+            ? 'Your cards are still face down after several attempts at the client\'s Open prompt. ' +
+                `Buttons seen: ${table.buttons.join(', ') || 'none'}.`
+            : 'Your cards are face down and "Open cards automatically" is off in Settings — ' +
+                'the loop cannot read a hand it is not allowed to reveal.',
+        );
+      }
+      return;
+    }
+    faceDownPasses = 0;
+
+    // It is our turn, but the read found no action bar.
+    //
+    // `turn` is 'ours' when the client marks hero's seat active *or* when
+    // buttons were read — so this state is reachable, and it used to walk
+    // straight into solving a spot and then failing at the click with "could
+    // not find an enabled Fold button", which describes the symptom and hides
+    // the cause. There is nothing to click. Say that instead.
+    if (table.buttons.length === 0) {
+      noButtonPasses++;
+      waitingOn = 'Your seat is active but no action buttons could be read.';
+      if (noButtonPasses >= 4) {
+        halt(
+          'bad-read',
+          'Your seat reads as active but no action buttons could be found on the page. ' +
+            'The action bar may be inside a shadow root, a portal, or a different frame from the one connected. ' +
+            `${table.warnings.join(' ')}`,
+        );
+      }
+      return;
+    }
+    noButtonPasses = 0;
+
+    // ── Refuse anything doubtful ──────────────────────────────────────────
+    if (table.unknownCards > 0) {
+      halt('unknown-card', `${table.unknownCards} card face(s) not in the card book. Teach them on the Cards page.`);
+      return;
+    }
+    if (table.blocking) {
+      halt('bad-read', table.blocking);
+      return;
+    }
+
+    const hero = table.seats.find((s) => s.hero);
+    if (!hero || hero.cards.length !== 2) {
+      halt('bad-read', 'Could not read both of your hole cards.');
+      return;
+    }
+    if (table.potBB <= 0) {
+      halt('bad-read', 'The pot reads as zero, so pot odds would be meaningless.');
+      return;
+    }
+    if (!table.heroPosition) {
+      // Not "the button was not found" — it usually was. The button being on a
+      // seat the read did not count as in the hand produced that message while
+      // the warnings said the opposite in the same breath, which is a worse
+      // place to start than no message at all.
+      const seated = table.seats.filter((s) => !s.empty).length;
+      halt(
+        'bad-read',
+        `Could not work out your position. ${table.dealtIn} of ${seated} seat(s) read as being in the hand. ` +
+          `${table.warnings.join(' ')}`,
+      );
+      return;
+    }
+
+    // The same card in two places is a misread, and it is the quietest failure
+    // this pipeline has: the equity simulator will not deal from a deck missing
+    // a card, so it returns zero — which is not an error to anything
+    // downstream. It is a hand that never wins, so every price fails and the
+    // answer is always fold. Unattended, that folds every hand for as long as
+    // the misread lasts, and the log would show nothing but ordinary folds.
+    const dealt = parseCards([...hero.cards, ...table.board].join(' '));
+    if (!isValidCardSet(dealt)) {
+      halt(
+        'bad-read',
+        `The read has the same card twice — ${hero.cards.join(' ')} with ${table.board.join(' ') || 'no board'}. ` +
+          'Nothing can be solved from that, and guessing would fold every hand. Check the card book on the Cards page.',
+      );
+      return;
+    }
+
+    // One turn, one action. Without this a slow client would be acted on twice
+    // while the first click was still animating.
+    const signature = [hero.cards.join(''), table.board.join(''), table.potBB.toFixed(2), table.toCallBB.toFixed(2)].join('|');
+    if (signature === actedSignature) {
+      waitingOn = 'Already acted on this spot — waiting for the table to move on.';
+      return;
+    }
+    waitingOn = '';
+
+    // The stack as this hand began, so `settleHand` can tell a pot that hurt
+    // from one that did not. Recorded on the first decision of the hand.
+    if (!actedSignature) handStartStackBB = table.heroStackBB;
+
+    // ── Solve ─────────────────────────────────────────────────────────────
+    const spot = buildSpot(table, settings, hero.cards);
+    // Seeing a raise is the only moment the raiser is knowable, so it is
+    // remembered here rather than inferred later from "is there a bet now".
+    // Hero re-taking the initiative overwrites it below, after acting.
+    if (spot.facingPreflopRaise) preflopAggressor = 'villain';
+    const decision = decide(spot);
+
+    // The spot and the answer, before anything downstream gets to change it.
+    // Recorded whether or not the action is ultimately taken — a decision that
+    // was mixed away, priced out or refused is exactly the one worth reading
+    // back later, and it is the one that leaves no trace anywhere else.
+    recorder.write('decision', {
+      street: decision.street,
+      hero: hero.cards,
+      board: table.board,
+      position: table.heroPosition,
+      seats: spot.seats,
+      villains: spot.villains,
+      potBB: round2(spot.potBB),
+      toCallBB: round2(spot.toCallBB),
+      stackBB: round2(spot.heroStackBB),
+      effectiveBB: round2(spot.effectiveStackBB),
+      spr: Number.isFinite(decision.spr) ? round2(decision.spr) : null,
+      // The four the replay harness had to infer or default.
+      //
+      // scripts/replay-sessions.mjs puts recorded decisions back through the
+      // engine to see what a strategy change would have done differently. It
+      // could not do that exactly, because these were never written down — so
+      // preflop replays guessed at whether hero was facing a raise, and every
+      // replay assumed a perfect read. Cheap to record, and the difference
+      // between "roughly what would have happened" and "exactly".
+      villainWasAggressor: spot.villainWasAggressor,
+      villainCalledPreflop: spot.villainCalledPreflop,
+      facingPreflopRaise: spot.facingPreflopRaise,
+      readConfidence: round3(spot.readConfidence),
+      action: decision.action,
+      sizeBB: decision.sizeBB,
+      equity: round3(decision.equity),
+      requiredEquity: round3(decision.requiredEquity),
+      ev: decision.ev,
+      confidence: round3(decision.confidence),
+      handLabel: decision.handLabel,
+      villainRange: decision.villainRangeLabel,
+      villainRangePct: round3(decision.villainRangePercent),
+      chartWeight: round3(decision.chartWeight),
+      heroWasAggressor: spot.heroWasAggressor ?? null,
+      facingThreeBet: spot.facingThreeBet,
+      villainPosition: spot.villainPosition,
+      villainAggression: spot.villainAggression,
+      reasons: decision.reasons,
+      solveMs: decision.ms,
+      // Who else was in it, and what is known about them. This is the join
+      // between "what did it do" and "who was it doing it against", and
+      // without it on the same line the two can only be correlated by
+      // timestamp afterwards.
+      // Rates and their denominators together, never a rate alone. A "0%
+      // fold-to-three-bet" off one observation and one off forty are the same
+      // number on the line and completely different facts, and the version of
+      // this that logged only the percentage could not tell them apart after
+      // the fact.
+      opponents: opponents.atTable(table).map((o) => ({
+        name: o.name,
+        hands: o.hands,
+        vpip: o.vpip === null ? null : round3(o.vpip),
+        pfr: o.pfr === null ? null : round3(o.pfr),
+        threeBet: o.threeBetPct === null ? null : round3(o.threeBetPct),
+        foldTo3Bet: o.foldToThreeBetPct === null ? null : round3(o.foldToThreeBetPct),
+        faced3Bet: o.facedThreeBetHands,
+        cbet: o.cbetPct === null ? null : round3(o.cbetPct),
+        cbetChances: o.cbetChanceHands,
+        foldToCbet: o.foldToCbetPct === null ? null : round3(o.foldToCbetPct),
+        facedCbet: o.facedCbetHands,
+        aggFlop: o.flopAggHands,
+        aggTurn: o.turnAggHands,
+        aggRiver: o.riverAggHands,
+        sawFlop: o.sawFlopHands,
+        reachedRiver: o.reachedRiverHands,
+        showdowns: o.showdowns,
+        maxBetBB: round2(o.maxBetBB),
+        label: o.label,
+      })),
+    });
+
+    // Mixing sits between the solve and every gate below it, deliberately. The
+    // confidence floor, the all-in guard and the sizing mapper all have to see
+    // the line that is actually going to be played, not the one that was
+    // replaced — otherwise a mix into a shove would walk straight past the
+    // guard that exists to stop exactly that.
+    // The spot, once, as it arrives. Not on every pass — most passes are the
+    // same spot seen again, and a console that repeats itself once a second is
+    // one nobody reads.
+    note({
+      kind: 'read',
+      headline: `${decision.street} — ${hero.cards.join(' ')}${table.board.length ? ` on ${table.board.join(' ')}` : ''}`,
+      detail: [
+        `${table.heroPosition}, pot ${table.potBB.toFixed(1)}bb, ${table.toCallBB > 0 ? `${table.toCallBB.toFixed(2)}bb to call` : 'no bet to you'}`,
+        `${table.dealtIn}-handed, ${spot.effectiveStackBB.toFixed(0)}bb effective`,
+      ],
+      street: decision.street,
+      heroCards: hero.cards,
+      board: table.board,
+      potBB: table.potBB,
+      toCallBB: table.toCallBB,
+      tone: 'neutral',
+    });
+
+    const mix = pickMixed(
+      {
+        action: decision.action,
+        sizeBB: decision.sizeBB,
+        ev: decision.ev,
+        street: decision.street,
+        potBB: spot.potBB,
+        chartWeight: decision.chartWeight,
+        alternatives: decision.alternatives,
+      },
+      cfg.mix,
+      rng,
+    );
+    // ── What is actually on offer ─────────────────────────────────────────
+    const offered = availableAction(mix.action, decision, table);
+    if (offered.note) {
+      logger.warn(`[autopilot] ${offered.note}`);
+      note({ kind: 'skip', headline: 'That line is not available here', detail: [offered.note], tone: 'warn' });
+    }
+    let action = offered.action;
+    // -1 is the helper's "nothing changed" marker, so an untouched decision
+    // keeps the solver's own size rather than being re-derived from the price.
+    const plannedSizeBB = offered.sizeBB < 0 ? mix.sizeBB : offered.sizeBB;
+    // Priced against the buttons the client is actually showing. The built-in
+    // list is only a fallback for a read that came back with none — matching a
+    // label the page does not render resolves a preset that cannot be clicked,
+    // which is why folds and calls worked while every raise failed.
+    const onScreen = presetsFromLabels(table.presets);
+    let sizing = describeSizing(
+      action,
+      plannedSizeBB,
+      spot.potBB,
+      decision.street,
+      spot.effectiveStackBB,
+      onScreen ?? undefined,
+    );
+
+    // ── Can the size actually be dialled in? ──────────────────────────────
+    //
+    // Having a Raise button is not the same as being able to size a raise. Once
+    // the stack is short enough that the only legal raise is the whole of it,
+    // this client draws no preset row and no amount box at all: the bar becomes
+    // Fold, Call and a single All-In carrying its price.
+    //
+    // Nothing above notices. `availableAction` sees the All-In and reports a
+    // raise as on offer, which it is; the read then comes back with an empty
+    // preset list, so the sizing mapper falls back to the labels this client is
+    // *expected* to render and cheerfully answers "click 2.5BB, then Raise" for
+    // a button that was never drawn. Every shove-or-fold spot died there —
+    // "the click did not land" — while folds and calls carried on working.
+    //
+    // So the question gets asked directly, before anything is planned: is there
+    // a preset on screen to press, or a box to type in? If neither, the raise
+    // the solver asked for cannot be made at that size, and there are exactly
+    // two honest answers — press the All-In if the size it wanted *was* the
+    // stack, or drop to the passive line. Never a shove nobody asked for.
+    let oneClickShove = false;
+    if (action === 'BET' || action === 'RAISE' || action === 'ALL-IN') {
+      // A preset picked out of the fallback list is a label the page never
+      // rendered, so `onScreen` being null disqualifies it however good the fit.
+      const sizeable = (sizing.preset !== null && onScreen !== null) || table.hasBetInput;
+      if (!sizeable) {
+        // The bar's own All-In is the one with a price on it. A bare "All-In"
+        // among the presets is a slider control that sets the amount to maximum
+        // and still wants a confirm behind it, so it is not this — and with one
+        // on screen the two cannot be told apart by label alone, which is
+        // exactly the confusion that would leave a size dialled in and nothing
+        // pressed behind it. This client shows either the whole preset row or
+        // none of it, so requiring none is free here and safe everywhere.
+        const shoveOnBar =
+          table.buttons.some((b) => ALL_IN_RE.test(b)) && !(onScreen ?? []).some((p) => p.allIn);
+        // What a shove would actually cost, as a raise-to: everything that can
+        // still be won or lost against the shortest opponent, plus whatever is
+        // already in front of hero this street.
+        const shoveToBB = spot.effectiveStackBB + hero.betBB;
+        // Two ways a shove can honestly stand in for the raise that was chosen:
+        // the size already reaches the stack, or the stack is shallow enough
+        // that the extra is under a blind. Anything deeper and this is a read
+        // that missed the sizing controls rather than a table without any — and
+        // an All-In pressed there commits a stack nobody chose, which is the one
+        // mistake this file exists to never make. Folding a spot that wanted a
+        // raise costs a pot; shoving one that did not costs the session.
+        const standsIn = plannedSizeBB >= shoveToBB * 0.9 || shoveToBB - plannedSizeBB <= 1;
+
+        if (shoveOnBar && shoveToBB > 0 && standsIn) {
+          // The client is right: at this depth the raise the solver chose *is*
+          // the stack. One press and the action is complete.
+          oneClickShove = true;
+          action = 'ALL-IN';
+          sizing = {
+            instruction: 'Click All-In — the client is offering no other raise size.',
+            preset: null,
+            drift: 0,
+            exactBB: Number(shoveToBB.toFixed(2)),
+          };
+          logger.warn(
+            `[autopilot] no preset row and no amount box — the only raise on offer is the ` +
+              `${shoveToBB.toFixed(1)}bb shove the solver asked for (${plannedSizeBB.toFixed(1)}bb). Clicking All-In.`,
+          );
+          note({
+            kind: 'skip',
+            headline: 'The only raise on offer is the whole stack',
+            detail: [
+              `wanted ${plannedSizeBB.toFixed(1)}bb and there is no preset or amount box on screen`,
+              `${shoveToBB.toFixed(1)}bb effective, so All-In is the same bet — clicking it`,
+            ],
+            tone: 'warn',
+          });
+        } else {
+          // Either there is no All-In to press, or the solver's size is nowhere
+          // near the stack and pressing one would commit chips it never chose —
+          // the read may simply have missed the sizing controls. Take the
+          // passive line instead, priced by the engine's own numbers.
+          const why = shoveOnBar
+            ? `the only raise on offer is a ${shoveToBB.toFixed(1)}bb shove and the solver wanted ${plannedSizeBB.toFixed(1)}bb`
+            : 'the client is showing no way to size it — no preset row, no amount box';
+          const fallback = passiveInstead(action, why, decision, table);
+          logger.warn(`[autopilot] ${fallback.note}`);
+          note({ kind: 'skip', headline: 'That size cannot be dialled in', detail: [fallback.note], tone: 'warn' });
+          action = fallback.action;
+          sizing = describeSizing(
+            action,
+            fallback.sizeBB,
+            spot.potBB,
+            decision.street,
+            spot.effectiveStackBB,
+            onScreen ?? undefined,
+          );
+        }
+      }
+    }
+
+    // ── Too close to call ─────────────────────────────────────────────────
+    //
+    // This used to halt the session, and that was right when confidence meant
+    // "the table might have been misread" — a suspect read is a reason to stop
+    // and look. It now means "this decision is nearly a coin flip", and close
+    // decisions are ordinary poker: halting on them would end an unattended run
+    // within minutes of starting it.
+    //
+    // Declining them is close to free, which is the whole point. A spot inside
+    // the floor is by definition one where equity and price nearly agree, so
+    // the EV between taking it and passing is nearly nothing — that is what
+    // being marginal means. Giving up a sliver of edge on one hand in twelve
+    // buys immunity from the spots where a small read error would flip the
+    // answer, and those are exactly the spots this close to the line.
+    //
+    // A genuinely bad read still stops the loop; it just does it through the
+    // paths that actually detect one — unknown cards, a blocking read, no
+    // action bar — rather than through this number.
+    if (decision.confidence < cfg.minConfidence) {
+      const floor = `${(decision.confidence * 100).toFixed(0)}% edge, under your ${(cfg.minConfidence * 100).toFixed(0)}% floor`;
+      const passive = passiveInstead(
+        action === 'BET' || action === 'RAISE' || action === 'ALL-IN' ? action : 'BET',
+        floor,
+        decision,
+        table,
+      );
+      // `passiveInstead` calls the price when there is one to call; inside the
+      // floor that call is a coin flip, so decline it instead of taking it.
+      const chosen = passive.action === 'CALL' ? 'FOLD' : passive.action;
+      recorder.write('skip', {
+        why: 'inside the edge floor',
+        street: decision.street,
+        solved: decision.action,
+        played: chosen,
+        confidence: round3(decision.confidence),
+        floor: cfg.minConfidence,
+        equity: round3(decision.equity),
+        requiredEquity: round3(decision.requiredEquity),
+      });
+      logger.warn(`[autopilot] ${decision.action} was a ${floor} — taking ${chosen} instead`);
+      note({
+        kind: 'skip',
+        headline: `Too close to call — ${chosen.toLowerCase()}ing`,
+        detail: [`${decision.action} at ${floor}`],
+        tone: 'neutral',
+      });
+      action = chosen;
+      sizing = describeSizing(action, 0, spot.potBB, decision.street, spot.effectiveStackBB, onScreen ?? undefined);
+    }
+
+    // An all-in has no undo and, postflop, no button on this client — the
+    // engine's own sizing mapper says to use the slider. Not something to
+    // resolve by guessing, so it stops unless explicitly allowed.
+    if (action === 'ALL-IN' && !cfg.allowAllIn) {
+      // Say where the switch is. "Allow all-ins" is only useful advice if you
+      // already know which of several pages it lives on.
+      const canClick = oneClickShove
+        ? 'The client is offering All-In as its own button — no other raise size — so it is one click.'
+        : sizing.preset
+          ? `The client is showing "${sizing.preset}", so it can be clicked.`
+          : table.presets.length
+            ? `No all-in preset is on screen (${table.presets.join(', ')}), so it would have to be typed into the amount box.`
+            : 'No sizing presets are on screen, so it would have to be typed into the amount box.';
+      halt(
+        'all-in',
+        `The solver wants to get it all in (${(oneClickShove ? sizing.exactBB : mix.sizeBB).toFixed(1)}bb). ${canClick} ` +
+          'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.',
+      );
+      return;
+    }
+
+    // A fold nobody bothers to click. Free — the hand was going in the muck
+    // either way — and it only fires facing a bet, where a timeout folds rather
+    // than checking away a free card.
+    if (shouldTimeOutFold(action, table.toCallBB, cfg.humanize, rng)) {
+      actedSignature = signature;
+      foldTimeouts++;
+      recorder.write('action', {
+        street: decision.street,
+        hero: hero.cards,
+        board: table.board,
+        solved: { action: decision.action, sizeBB: decision.sizeBB },
+        played: { action: 'FOLD', sizeBB: 0, exactBB: 0 },
+        clicked: [],
+        timedOut: true,
+        potBB: round2(table.potBB),
+      });
+      lastAction = 'FOLD — left to the clock';
+      note({ kind: 'act', headline: 'Folding by timeout', detail: ['nothing clicked — the clock takes it'], tone: 'neutral' });
+      logger.warn(`[autopilot] ${decision.street} ${hero.cards.join('')} → folding by timeout, nothing clicked`);
+      push();
+      return;
+    }
+
+    // ── Size it ───────────────────────────────────────────────────────────
+    //
+    // Always clicking the preset means every bet the account has ever made is
+    // one of four exact numbers. Dodging the preset trades that for the amount
+    // box, which not every street offers — so it is off unless asked for, and
+    // if the box is not there the action simply fails and the loop halts with
+    // the usual reason rather than pressing something close.
+    // Nothing to dodge on a one-click shove: there is no preset row to avoid
+    // and no box to type the alternative into, which is how it got here.
+    const dodge = !oneClickShove && shouldDodgePreset(action, cfg.humanize, rng);
+    const preset = dodge ? null : sizing.preset;
+
+    let exactBB = sizing.exactBB;
+    // Never an all-in. Jitter is bounded at 95% of the stack, so applying it
+    // here would shave the shove into an ordinary large bet — a different
+    // action than the one the solver chose, and one the all-in guard above has
+    // already been asked about.
+    // A typed shove is a *raise-to* number, so it has to include whatever is
+    // already in front of you this street. The engine's figure is what is left
+    // behind, and typing that would leave a stack's worth of chips behind on
+    // the very hand the solver wanted them all in the middle.
+    if (action === 'ALL-IN' && !preset && !oneClickShove) {
+      const raiseTo = hero.stackBB + hero.betBB;
+      if (raiseTo > 0) exactBB = Number(raiseTo.toFixed(2));
+    }
+
+    if (!preset && exactBB > 0 && action !== 'ALL-IN') {
+      exactBB = jitterSizeBB(exactBB, cfg.humanize, rng, {
+        // Never under the minimum raise (the client would reject it), and never
+        // up into the stack — that would be the all-in that `allowAllIn` exists
+        // to stop, arrived at by rounding.
+        minBB: table.toCallBB > 0 ? table.toCallBB * 2 : 0,
+        maxBB: spot.effectiveStackBB > 0 ? spot.effectiveStackBB * 0.95 : 0,
+      });
+    }
+
+    // ── Act ───────────────────────────────────────────────────────────────
+    const plan = {
+      action,
+      preset,
+      // Only offer a typed amount when there is no preset; in table currency,
+      // since that is what the client's box expects. A one-click shove offers
+      // neither: the button carries its own price and there is nowhere to put a
+      // number, so handing one over would only send the click looking for a box
+      // that is not there.
+      amount: preset || oneClickShove ? null : Number((exactBB * table.chipsPerBB).toFixed(2)),
+      allInIsOneClick: oneClickShove,
+      dryRun: false,
+      // The price is at or past everything behind, so calling *is* the shove
+      // and the client may only be offering it under that name. Decided here
+      // because the click script cannot see a stack.
+      callIsAllIn: action === 'CALL' && table.toCallBB >= hero.stackBB * 0.98,
+      human: actionHumanize(cfg.humanize, rng),
+    };
+
+    // Counted here rather than at the click: this is the line the loop chose,
+    // and a spot the client then refused to accept is still a spot it played
+    // that way. Counting successes only would flatter the fold percentage
+    // exactly when something is going wrong.
+    byAction[action] = (byAction[action] ?? 0) + 1;
+    if (decision.street === 'preflop') {
+      preflopSpots++;
+      if (action === 'FOLD') preflopFolds++;
+      // Voluntarily: a big blind checking its option put nothing in by choice.
+      else if (action !== 'CHECK') preflopVpip++;
+    }
+
+    // ── Think ─────────────────────────────────────────────────────────────
+    const think = cfg.humanize.enabled
+      ? thinkTime(
+          {
+            action,
+            street: decision.street,
+            confidence: decision.confidence,
+            equity: decision.equity,
+            requiredEquity: decision.requiredEquity,
+            potBB: spot.potBB,
+            effectiveStackBB: spot.effectiveStackBB,
+            elapsedMin: (Date.now() - startedAt) / 60_000,
+            handsPlayed,
+            tiltHandsLeft,
+          },
+          cfg.humanize,
+          rng,
+        )
+      : { ms: Math.max(0, cfg.actionDelayMs), kind: 'normal' as const, marginality: 0 };
+
+    lastThinkMs = think.ms;
+    lastThinkKind = think.kind;
+
+    // Emitted *before* the pause, so the console shows the hesitation while it
+    // is happening rather than reporting it afterwards. The solver's own
+    // reasoning comes along here because this is the line worth reading.
+    note({
+      kind: 'decide',
+      headline: `${action}${mix.sizeBB ? ` ${mix.sizeBB}bb` : ''}${mix.mixed ? ' (mixed)' : ''}`,
+      detail: [
+        `${(decision.equity * 100).toFixed(1)}% equity${decision.requiredEquity > 0 ? `, needs ${(decision.requiredEquity * 100).toFixed(0)}%` : ''} · ${(decision.confidence * 100).toFixed(0)}% confidence`,
+        sizing.instruction,
+        ...decision.reasons.slice(0, 3),
+        ...(mix.mixed ? [mix.note] : []),
+        think.kind === 'snap'
+          ? 'snap — decided before the action arrived'
+          : think.kind === 'tank'
+            ? `tanking for ${(think.ms / 1000).toFixed(1)}s`
+            : `thinking for ${(think.ms / 1000).toFixed(1)}s`,
+      ],
+      street: decision.street,
+      heroCards: hero.cards,
+      board: table.board,
+      action,
+      sizeBB: mix.sizeBB,
+      potBB: spot.potBB,
+      toCallBB: table.toCallBB,
+      equity: decision.equity,
+      requiredEquity: decision.requiredEquity,
+      confidence: decision.confidence,
+      thinkMs: think.ms,
+      thinkKind: think.kind,
+      mixed: mix.mixed,
+      tone: action === 'FOLD' ? 'neutral' : action === 'ALL-IN' ? 'bad' : 'good',
+    });
+
+    push(); // so the UI can say it is thinking rather than looking stalled
+    if (think.ms > 0) await new Promise((r) => setTimeout(r, think.ms));
+    if (!running) return; // stopped while waiting
+
+    // A think can outlast the client's clock, and a spot that moved on while
+    // we sat on it is not one to act on — the buttons on screen now belong to
+    // somebody else's turn, or to the next hand.
+    //
+    // This used to run only above two seconds, on the reasoning that a short
+    // pause could not be outlived. Two sessions died proving otherwise: both
+    // halts came after thinks of 868ms and 598ms, on a nine-handed table where
+    // the action moves fast enough that half a second is plenty. The median
+    // think is a second, so the old threshold skipped the check on 78% of
+    // actions — which is to say, on nearly all of them.
+    //
+    // It now runs before every action. The cost is one extra DOM read, which
+    // is a few milliseconds; the thing it prevents is the loop stopping dead
+    // and the session ending until somebody notices.
+    {
+      const now = await stakeTable.read(settings.tableUsername);
+      const stillOurs =
+        now.turn === 'ours' &&
+        [
+          now.seats.find((s) => s.hero)?.cards.join('') ?? '',
+          now.board.join(''),
+          now.potBB.toFixed(2),
+          now.toCallBB.toFixed(2),
+        ].join('|') === signature;
+      if (!stillOurs) {
+        recorder.write('skip', { why: 'spot moved on while thinking', thinkMs: think.ms, street: decision.street });
+        logger.warn(`[autopilot] the spot moved on during a ${think.ms}ms think — not acting on it`);
+        note({
+          kind: 'skip',
+          headline: 'The spot moved on while thinking',
+          detail: [`sat for ${(think.ms / 1000).toFixed(1)}s and the turn had passed — not acting on it`],
+          tone: 'warn',
+        });
+        return;
+      }
+    }
+
+    const outcome = await stakeTable.act(plan);
+    if (!outcome.ok) {
+      // Ask why before deciding it is fatal.
+      //
+      // A click that finds no button has two completely different causes, and
+      // treating them the same is what ended two sessions. Either the action
+      // bar is not what this app expects — a real defect, and the loop should
+      // stop before it does something worse — or the turn simply ended in the
+      // moments between the read and the press, which is ordinary table life
+      // and warrants nothing more than waiting for the next one.
+      //
+      // The second is distinguishable: it is no longer hero's turn. Both of
+      // the halts in the logs looked exactly like this, right down to the
+      // client already showing its Open prompt for the following hand.
+      const after = await stakeTable.read(settings.tableUsername).catch(() => null);
+      if (after && after.turn !== 'ours') {
+        recorder.write('skip', {
+          why: 'the turn ended before the click landed',
+          street: decision.street,
+          action,
+          turnNow: after.turn,
+          message: outcome.message,
+        });
+        logger.warn(`[autopilot] the turn ended before the click landed (${after.turn}) — waiting for the next spot`);
+        note({
+          kind: 'skip',
+          headline: 'The turn ended before the click landed',
+          detail: ['not an error — the spot simply moved on'],
+          tone: 'neutral',
+        });
+        waitingOn = 'The spot moved on. Waiting for the next turn.';
+        push();
+        return;
+      }
+
+      // The probe goes to the log rather than the halt message: it is up to
+      // forty lines of markup and belongs where it can be read, not in a toast.
+      for (const line of outcome.probe) logger.warn(`[autopilot]   candidate ${line}`);
+      note({ kind: 'act', headline: 'The click did not land', detail: [outcome.message], tone: 'bad' });
+      halt(
+        'action-failed',
+        `${outcome.message} Buttons on screen: ${outcome.available.join(', ') || 'none'}. ` +
+          `Presets: ${outcome.presets.join(', ') || 'none'}. ` +
+          `${outcome.probe.length ? 'Every candidate element is listed in the log (Console page).' : ''}`,
+      );
+      return;
+    }
+
+    actedSignature = signature;
+    actionsTaken++;
+    // Remember the initiative while there is still something on screen that
+    // says who took it. By the flop there will not be.
+    if (decision.street === 'preflop' && (action === 'RAISE' || action === 'ALL-IN')) {
+      heroRaisedPreflop = true;
+      preflopAggressor = 'hero';
+      // A raise made while facing a raise is a 3-bet, and everyone who
+      // continues behind it called one.
+      if (spot.facingPreflopRaise) heroThreeBetPreflop = true;
+    }
+    if (decision.street !== 'preflop' && (action === 'BET' || action === 'RAISE' || action === 'ALL-IN')) {
+      heroBetStreet = decision.street;
+    }
+    if (mix.mixed) mixedActions++;
+
+    // What was actually pressed, as opposed to what was decided. The gap
+    // between the two is where every execution bug in this app has lived:
+    // a preset that did not match, a size the client rounded, a mix that
+    // replaced the line. All four are on this one line.
+    recorder.write('action', {
+      street: decision.street,
+      hero: hero.cards,
+      board: table.board,
+      solved: { action: decision.action, sizeBB: decision.sizeBB },
+      played: { action, sizeBB: mix.sizeBB, exactBB },
+      mixed: mix.mixed,
+      mixNote: mix.note,
+      preset,
+      clicked: outcome.clicked,
+      thinkMs: think.ms,
+      thinkKind: think.kind,
+      potBB: round2(table.potBB),
+      stackBB: round2(table.heroStackBB),
+      tilted: tiltHandsLeft > 0,
+    });
+
+    // The same action, in the History tab's shape.
+    //
+    // This was the whole reason a 500-hand run showed nothing there: the tab is
+    // fed by `handHistory`, `handHistory` is written by `engine.analyse()`, and
+    // the autopilot solves with `decide()` directly and never went near it. So
+    // the advisor recorded every hand it advised on and the autopilot recorded
+    // none of the hands it actually played.
+    //
+    // What is stored is what was *played*, not what was solved — `mix.sizeBB`
+    // and `action` rather than `decision.*` — because on a mixed spot those
+    // differ, and the one worth keeping is the one that cost the chips. Marked
+    // followed:true for the same reason: unlike the advisor, there is no
+    // question of whether the recommendation was taken.
+    history.add({
+      id: `${Date.now().toString(36)}-${actionsTaken.toString(36)}`,
+      at: Date.now(),
+      street: decision.street,
+      heroCards: hero.cards,
+      boardCards: table.board,
+      potBB: round2(table.potBB),
+      action,
+      sizeBB: mix.sizeBB,
+      equity: decision.equity,
+      ev: decision.ev,
+      confidence: decision.confidence,
+      handLabel: decision.handLabel,
+      followed: true,
+    });
+
+    // Keep the open run's row roughly current, so a run in progress shows real
+    // numbers and a crash leaves behind where it got to.
+    if (runId) {
+      runHistory.progress(runId, {
+        hands: handsPlayed,
+        actions: actionsTaken,
+        endStackBB: lastStackBB,
+        netBB: lastStackBB - startStackBB,
+        chipsPerBB,
+      });
+    }
+    const sizeNote = mix.sizeBB
+      ? ` ${mix.sizeBB}bb${!preset && Math.abs(exactBB - sizing.exactBB) > 0.005 ? ` → ${exactBB}bb` : ''}`
+      : '';
+    lastAction = `${action}${sizeNote}${mix.mixed ? ' (mixed)' : ''} — ${outcome.clicked.join(' → ')}`;
+    note({
+      kind: 'act',
+      headline: `Clicked ${outcome.clicked.join(' → ')}`,
+      detail: [`${action}${sizeNote} after ${(think.ms / 1000).toFixed(1)}s`],
+      action,
+      sizeBB: mix.sizeBB,
+      tone: 'good',
+    });
+    logger.warn(
+      `[autopilot] ${decision.street} ${hero.cards.join('')} → ${lastAction} ` +
+        `(${think.kind} ${think.ms}ms${think.kind === 'normal' ? `, marginality ${think.marginality.toFixed(2)}` : ''}` +
+        `${tiltHandsLeft > 0 ? `, rattled ${tiltHandsLeft} more` : ''}) — ${mix.note}`,
+    );
+    push();
+  } catch (err) {
+    halt('error', `Read or action failed: ${(err as Error).message}`);
+  } finally {
+    busy = false;
+    schedule();
+  }
+}
+
+/**
+ * Reduce the solver's choice to something the client is actually offering.
+ *
+ * The engine reasons about a spot; it does not know which buttons exist. When
+ * somebody moves all in ahead of you, raising stops being a legal action — the
+ * bar drops to Fold and Call and nothing else — and a solver that liked its
+ * hand enough to get it in goes looking for a Raise button that cannot be
+ * there. That is not a click that failed, it is a line that was never on offer.
+ *
+ * The reduction is decided by the engine's own numbers rather than invented:
+ * with raising gone the choice is call or fold, and the price against the
+ * equity already says which. It is a genuine change to what gets played, so it
+ * is reported both ways — the log and the console — rather than done quietly.
+ *
+ * Deliberately *not* a halt. Someone shoving into you is an ordinary hand, and
+ * a loop that stops every time it happens is a loop that cannot be left alone.
+ */
+function availableAction(
+  want: 'FOLD' | 'CHECK' | 'CALL' | 'BET' | 'RAISE' | 'ALL-IN',
+  decision: { equity: number; requiredEquity: number },
+  table: DomTable,
+): { action: typeof want; sizeBB: number; note: string } {
+  const has = (re: RegExp): boolean => table.buttons.some((b) => re.test(b));
+
+  const aggressive = want === 'BET' || want === 'RAISE' || want === 'ALL-IN';
+  if (!aggressive || has(RAISE_RE)) return { action: want, sizeBB: -1, note: '' };
+
+  return passiveInstead(want, 'there is no raise on offer — someone is already all in', decision, table);
+}
+
+/**
+ * The best passive line, for an aggressive one that cannot be played.
+ *
+ * Two different things reach this: a bar with no Raise button at all, and a bar
+ * with one that offers no way to size it. Both leave the same question — of what
+ * is left, which is best — and it is answered by the engine's own numbers rather
+ * than invented. With raising gone the choice is call or fold, and the price
+ * against the equity already says which; a free check beats both.
+ *
+ * `why` completes the sentence "wanted to raise but …", so the console says what
+ * the client was actually doing rather than only that the line changed.
+ */
+function passiveInstead(
+  want: 'BET' | 'RAISE' | 'ALL-IN',
+  why: string,
+  decision: { equity: number; requiredEquity: number },
+  table: DomTable,
+): { action: 'FOLD' | 'CHECK' | 'CALL'; sizeBB: number; note: string } {
+  const has = (re: RegExp): boolean => table.buttons.some((b) => re.test(b));
+  const canCall = has(CALL_RE) && !has(CALL_ZERO_RE);
+  const canCheck = has(CHECK_RE) || has(CALL_ZERO_RE);
+  const priced = `${(decision.equity * 100).toFixed(1)}% equity against a ${(decision.requiredEquity * 100).toFixed(0)}% price`;
+  const wanted = `wanted to ${want.toLowerCase()} but ${why}`;
+
+  if (canCall) {
+    const call = decision.equity >= decision.requiredEquity;
+    return {
+      action: call ? 'CALL' : 'FOLD',
+      sizeBB: call ? table.toCallBB : 0,
+      note: `${wanted}. ${priced}, so ${call ? 'calling' : 'folding'} instead.`,
+    };
+  }
+  if (canCheck) {
+    return {
+      action: 'CHECK',
+      sizeBB: 0,
+      note: `${wanted} — checking rather than passing up a free card.`,
+    };
+  }
+  return {
+    action: 'FOLD',
+    sizeBB: 0,
+    note: `${wanted}, and there is no call on the bar either. Folding.`,
+  };
+}
+
+/**
+ * Whether hero's two hole cards can actually be read right now.
+ *
+ * Not the same question as `cardsFaceDown`, which counts card-back elements
+ * *inside hero's seat*. This client draws hero's own cards in a separate widget
+ * at the bottom of the table, with the Open prompt next to them — so the seat
+ * reads clean while the hand is still shut, and anything gated on that flag
+ * never fires. "A hand is live and I cannot see my two cards" is the test that
+ * holds wherever the client decides to draw them.
+ *
+ * True between hands, where having no cards is the correct state rather than a
+ * problem to solve.
+ */
+function heroCardsReadable(table: DomTable): boolean {
+  if (table.turn === 'no-hand') return true;
+  if (table.cardsFaceDown) return false;
+  const hero = table.seats.find((s) => s.hero);
+  if (!hero || hero.empty || hero.folded) return true;
+  // Deliberately not `dealtIn`. That flag is derived from card elements found
+  // inside the seat, which is the very thing this client does not do for hero —
+  // so asking it here says "not in the hand" for every hand you are actually
+  // in, and the reveal never gets clicked. `empty` and `folded` come from the
+  // client's own markup and are safe to trust.
+  return hero.cards.length >= 2;
+}
+
+/**
+ * Book the hand that just finished, and notice if it hurt.
+ *
+ * Losing a big pot changes how the next few hands feel, and it is one of the
+ * few timing effects with a cause an observer can see for themselves — which is
+ * what makes it worth having. The wobble is a tempo shift and nothing more: no
+ * setting here touches which hands get played after a cooler.
+ */
+function settleHand(cfg: AppSettings['autopilot']): void {
+  if (tiltHandsLeft > 0) tiltHandsLeft--;
+
+  const lost = handStartStackBB - lastStackBB;
+
+  // The result of the hand, on a hand boundary — the one place the outcome is
+  // knowable. Without this the log has every decision and no way to score any
+  // of them.
+  // Anything turned over goes on the session log as well as into the running
+  // read — a showdown is worth as much reviewing a session afterwards as it is
+  // at the table, and the read keeps only the last twenty per player.
+  for (const sd of opponents.pendingShowdowns()) {
+    recorder.write('observation', { what: 'showdown', name: sd.name, cards: sd.cards, board: sd.board });
+  }
+
+  recorder.write('hand', {
+    n: handsPlayed,
+    resultBB: round2(lastStackBB - handStartStackBB),
+    stackBB: round2(lastStackBB),
+    netBB: round2(lastStackBB - startStackBB),
+    heroWasAggressor: heroRaisedPreflop,
+  });
+  if (cfg.humanize.enabled && cfg.humanize.tiltHands > 0 && cfg.humanize.tiltThresholdBB > 0 && lost >= cfg.humanize.tiltThresholdBB) {
+    tiltHandsLeft = Math.round(cfg.humanize.tiltHands);
+    logger.warn(
+      `[autopilot] lost ${lost.toFixed(1)}bb on that one — ` +
+        `${cfg.humanize.tiltPct >= 0 ? 'slowing down' : 'speeding up'} for ${tiltHandsLeft} hands`,
+    );
+    note({
+      kind: 'wait',
+      headline: `Lost ${lost.toFixed(1)}bb on that one`,
+      detail: [`${cfg.humanize.tiltPct >= 0 ? 'slowing down' : 'speeding up'} for ${tiltHandsLeft} hands`],
+      tone: 'warn',
+    });
+  }
+  handStartStackBB = lastStackBB;
+}
+
+/**
+ * Decide whether to get up from the table, at the only safe moment to do it.
+ *
+ * Called on a hand boundary and nowhere else. A break that began mid-hand
+ * would sit on a live decision until the client's clock ran out and folded it,
+ * which is a losing play dressed up as realism; between hands the only cost is
+ * the blinds it misses, which is exactly what it costs a person.
+ */
+function maybeTakeBreak(cfg: AppSettings['autopilot']): void {
+  if (!cfg.humanize.enabled || !Number.isFinite(handsUntilBreak)) return;
+  handsUntilBreak -= 1;
+  if (handsUntilBreak > 0) return;
+
+  const ms = breakDurationMs(cfg.humanize, rng);
+  pausedUntil = Date.now() + ms;
+  breaksTaken++;
+  handsUntilBreak = nextBreakAfter(cfg.humanize, rng);
+  logger.warn(
+    `[autopilot] taking a ${(ms / 1000).toFixed(0)}s break after ${handsPlayed} hands — ` +
+      `next one in about ${handsUntilBreak} hands`,
+  );
+  note({
+    kind: 'wait',
+    headline: `Taking a ${(ms / 1000).toFixed(0)}s break`,
+    detail: [`after ${handsPlayed} hands — next one in about ${handsUntilBreak}`],
+    tone: 'neutral',
+  });
+}
+
+/**
+ * Turn a table read into a spot the engine can solve.
+ *
+ * Three of these fields used to be hardcoded — villain's seat was always
+ * `null`, a 3-bet was never a 3-bet, and a raise was never anything more than a
+ * bet. None of them had to be. The client publishes what every seat has in
+ * front of it, whether it folded, and where the button is, which between them
+ * answer all three; the read was already carrying the evidence and nothing was
+ * reading it.
+ *
+ * The consequences of not doing so were not cosmetic. With no villain seat the
+ * equity solve fell back to a generic range for every opponent in every spot.
+ * With `facingThreeBet` nailed to false the 4-bet chart was unreachable, so a
+ * 3-bet got answered as though it were an opening raise — re-raised or called
+ * with a range far too wide for the price.
+ */
+/**
+ * The book's read on one player, in the shape the engine wants.
+ *
+ * Returns null rather than zeroes when nothing is known. A read of "0% VPIP"
+ * and "no read" are opposite claims — the first says they fold everything —
+ * and `opponents.ts` already withholds the percentages until the sample can
+ * support them, so an unknown player arrives here with nulls intact.
+ */
+function observedOf(name: string): ObservedVillain | null {
+  const view = opponents.get(name);
+  if (!view) return null;
+  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr };
+}
+
+/**
+ * Hero's position for this decision: the table's read, corrected by two
+ * invariants the read cannot fake, then locked for the hand.
+ *
+ * Preflop, a seat with nothing to call is the big blind — no other seat is
+ * ever offered a free flop — and a seat asked for a fraction of a blind is the
+ * small blind completing. Both corrections fire on real recorded hands where
+ * the button read drifted ("UTG" checking its option, "BTN" facing 0.5bb).
+ */
+function resolvePosition(table: DomTable, street: Street, cardsKey: string): Position {
+  let position = table.heroPosition as Position;
+  if (street === 'preflop') {
+    if (table.toCallBB <= 0.01 && position !== 'BB') {
+      logger.warn(`[autopilot] read says ${position} but there is nothing to call preflop — only the BB gets that. Correcting.`);
+      position = 'BB';
+    } else if (table.toCallBB > 0.01 && table.toCallBB < 0.95 && position !== 'SB' && table.dealtIn > 2) {
+      // Heads-up is exempt: the button posts the small blind there, and the
+      // charts key heads-up play on BTN.
+      logger.warn(`[autopilot] read says ${position} but the price is ${table.toCallBB}bb — a fraction of a blind is the SB completing. Correcting.`);
+      position = 'SB';
+    }
+  }
+  if (positionLock && positionLock.cards === cardsKey) {
+    if (positionLock.position !== position) {
+      logger.warn(`[autopilot] position read drifted ${positionLock.position} → ${position} mid-hand — keeping ${positionLock.position}.`);
+    }
+    return positionLock.position;
+  }
+  positionLock = { cards: cardsKey, position };
+  return position;
+}
+
+function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]): Spot {
+  const hero = parseCards(heroCards.join(' '));
+  const board = parseCards(table.board.join(' '));
+
+  const heroSeat = table.seats.find((s) => s.hero) ?? null;
+  const villains = table.seats.filter((s) => s.dealtIn && !s.hero && !s.folded);
+  const villainStacks = villains.map((v) => v.stackBB).filter((v) => v > 0);
+  // Effective against the *deepest* live opponent, not the shallowest. Min
+  // across the field let one misread seat poison the whole decision — the
+  // -464bb QQ hand acted on `effectiveBB: 1` at a deep-stacked table — and it
+  // was also the wrong model: multiway, the deep stacks are the ones this
+  // hand can win from or lose to, and the jam charts must not trigger because
+  // a 3bb short stack is also sitting there. Heads-up nothing changes.
+  const effectiveStackBB = villainStacks.length
+    ? Math.min(table.heroStackBB, Math.max(...villainStacks))
+    : table.heroStackBB;
+
+  const street = streetOf(board);
+  const seats = Math.max(2, Math.min(9, table.dealtIn));
+  const heroBet = heroSeat?.betBB ?? 0;
+  const heroPosition = resolvePosition(table, street, heroCards.join(''));
+
+  // Whoever has the most in front of them is the one being answered. Heads-up
+  // it is simply the other player, bet or no bet — which is the common case and
+  // the one where knowing the seat is worth the most.
+  const byBet = [...villains].sort((a, b) => b.betBB - a.betBB);
+  const aggressor = table.toCallBB > 0 && byBet[0] && byBet[0].betBB > 0 ? byBet[0] : null;
+  const focus = aggressor ?? (villains.length === 1 ? villains[0] : null);
+  const villainPosition = (focus?.position as Position | null | undefined) ?? null;
+
+  // Hero has money in front already and is being asked for more, so somebody
+  // raised over the top. Preflop the blinds are posted rather than bet, so the
+  // bar is a full big blind rather than zero — otherwise the big blind is
+  // "raised on" every single hand it plays.
+  const heroCommitted = street === 'preflop' ? heroBet > 1.05 : heroBet > 0;
+  const raisedOnHero = heroCommitted && table.toCallBB > 0;
+
+  // A 3-bet is a raise over hero's raise before the flop. Hero having more than
+  // a blind in is what separates it from an open hero has yet to answer.
+  const facingThreeBet = street === 'preflop' && raisedOnHero;
+
+  return {
+    hero,
+    board,
+    potBB: table.potBB,
+    toCallBB: table.toCallBB,
+    heroStackBB: table.heroStackBB,
+    effectiveStackBB,
+    position: heroPosition,
+    seats,
+    villains: Math.max(1, villains.length),
+    villainPosition,
+    // Preflop the live bet is the aggression; postflop it is *remembered*.
+    // "There is a bet to call right now" used to stand in for "they raised
+    // before the flop", which handed a preflop caller who check-raised hero a
+    // full opening range they never represented.
+    villainWasAggressor: street === 'preflop' ? table.toCallBB > 0 : preflopAggressor === 'villain',
+    // Somebody who put money in before the flop and is not driving the action
+    // now is a caller — which is what hero raising and being called looks like.
+    villainCalledPreflop: street !== 'preflop' && (table.toCallBB === 0 || heroRaisedPreflop),
+    villainAggression: table.toCallBB > 0 ? (raisedOnHero ? 2 : 1) : 0,
+    // What this particular opponent has actually been doing, when the setting
+    // allows it and there is a name to look up. `estimateVillainRange` decides
+    // whether the sample is worth anything; passing a thin read is harmless and
+    // passing none at all is what the positional chart is for.
+    villainObserved: settings.useOpponentReads && focus?.name ? observedOf(focus.name) : null,
+    // Anyone still in after hero's re-raise called a 3-bet, and holds the
+    // narrow range that implies — not an ordinary caller's.
+    villainCalledThreeBet: street !== 'preflop' && heroThreeBetPreflop && heroRaisedPreflop,
+    // The 1.05bb bar keeps other seats from reading a limp as a raise; the big
+    // blind already has the blind in, so any live amount to call is one.
+    facingPreflopRaise:
+      street === 'preflop' && (heroPosition === 'BB' ? table.toCallBB > 0.01 : table.toCallBB > 1.05),
+    facingThreeBet,
+    heroWasAggressor: heroRaisedPreflop,
+    heroBetPriorStreet:
+      street === 'turn' ? heroBetStreet === 'flop' : street === 'river' ? heroBetStreet === 'turn' : false,
+    style: settings.style,
+    tuning: tuningFor(settings),
+    readConfidence: 1,
+    simIterations: settings.simIterations,
+  };
+}
+
+/** Resolve the current spot and report what it would click, clicking nothing. */
+export async function dryRun(): Promise<{ ok: boolean; message: string; detail: string[] }> {
+  const settings = settingsRef();
+  if (!stakeTable.isConnected()) return { ok: false, message: 'Not connected to a table.', detail: [] };
+
+  const table = await stakeTable.read(settings.tableUsername);
+  const hero = table.seats.find((s) => s.hero);
+
+  if (table.turn !== 'ours') {
+    // Report the candidates anyway. If the turn detection is itself the thing
+    // that is wrong, "not your turn" is the least useful sentence available —
+    // and resolving a plan as a dry run clicks nothing, so it costs a read.
+    const probe = await stakeTable
+      .act({ action: 'FOLD', preset: null, amount: null, dryRun: true })
+      .catch(() => null);
+    return {
+      ok: false,
+      message: `Not your turn (${table.turn}). Try again when the action is on you.`,
+      detail: [
+        `buttons: ${table.buttons.join(', ') || 'none'}`,
+        ...(probe ? [`${probe.scanned} element(s) matched the button selector`, ...probe.probe.map((p) => `  ${p}`)] : []),
+      ],
+    };
+  }
+  if (!hero || hero.cards.length !== 2) {
+    return { ok: false, message: 'Could not read both hole cards.', detail: [] };
+  }
+  if (!table.heroPosition) {
+    // Report it rather than throwing: the warnings carry the dealer-element
+    // class names, which is the thing that actually fixes it.
+    return {
+      ok: false,
+      message: 'Could not work out your position — the dealer button was not found.',
+      detail: [
+        ...table.warnings,
+        `seats: ${table.seats.filter((s) => !s.empty).map((s) => `${s.name}${s.dealer ? '(D)' : ''} bet ${s.betBB.toFixed(2)}bb`).join(', ')}`,
+        `blinds ${table.smallBlind}/${table.bigBlind}, board ${table.board.join(' ') || '(preflop)'}`,
+      ],
+    };
+  }
+
+  const spot = buildSpot(table, settings, hero.cards);
+  const decision = decide(spot);
+  // Against the same preset list the live loop would use. A dry run that priced
+  // the spot differently would be reporting a plan nobody is going to execute,
+  // which is worse than not having one.
+  const sizing = describeSizing(
+    decision.action,
+    decision.sizeBB,
+    spot.potBB,
+    decision.street,
+    spot.effectiveStackBB,
+    presetsFromLabels(table.presets) ?? undefined,
+  );
+
+  const outcome = await stakeTable.act({
+    action: decision.action,
+    preset: sizing.preset,
+    amount: sizing.preset ? null : Number((sizing.exactBB * table.chipsPerBB).toFixed(2)),
+    dryRun: true,
+  });
+
+  // What the humaniser would do to this exact spot. Sampled a handful of times
+  // rather than once, because a single draw says nothing about a distribution
+  // and the spread is the part worth checking before arming it.
+  const h = settings.autopilot.humanize;
+  const detail = [
+    `hand: ${hero.cards.join(' ')}${table.board.length ? ` on ${table.board.join(' ')}` : ''}`,
+    `pot ${table.potBB.toFixed(2)}bb, to call ${table.toCallBB.toFixed(2)}bb, ${(decision.confidence * 100).toFixed(0)}% confidence`,
+    `sizing: ${sizing.instruction}`,
+    `action buttons: ${outcome.available.join(', ') || 'none'}`,
+    // Both lists, because the difference between them is the whole raise
+    // problem: a preset on screen that could not be priced is one the mapper
+    // will never offer, and it shows up here as the gap between the two lines.
+    `sizing presets on screen: ${outcome.presets.join(', ') || 'none'}`,
+    `presets understood: ${(presetsFromLabels(table.presets) ?? []).map((p) => p.label).join(', ') || 'none — falling back to the built-in list'}`,
+    // With neither of these, a raise cannot be sized at all and the live loop
+    // will take the All-In or drop to the passive line instead of planning a
+    // preset the page never drew. That is the difference between a dry run that
+    // predicts the click and one that describes a table nobody is looking at.
+    `amount box on screen: ${table.hasBetInput ? 'yes' : 'no'}`,
+    `${outcome.scanned} element(s) matched the button selector`,
+    // The whole point of a dry run is to find out why a click will not land
+    // before it matters, so the candidate list belongs here rather than only in
+    // the log after a live session has already halted.
+    ...outcome.probe.map((p) => `  ${p}`),
+  ];
+
+  if (h.enabled) {
+    const preview = makeRng(h.seed || 0x5eed1234);
+    const samples: number[] = [];
+    let marginality = 0;
+    for (let i = 0; i < 12; i++) {
+      const t = thinkTime(
+        {
+          action: decision.action,
+          street: decision.street,
+          confidence: decision.confidence,
+          equity: decision.equity,
+          requiredEquity: decision.requiredEquity,
+          potBB: spot.potBB,
+          effectiveStackBB: spot.effectiveStackBB,
+          // A settled, unrattled session: the spot's own difficulty, without
+          // the warm-up or the wobble muddying what is being previewed.
+          elapsedMin: 0,
+          handsPlayed: h.warmupHands,
+          tiltHandsLeft: 0,
+        },
+        h,
+        preview,
+      );
+      samples.push(t.ms);
+      marginality = t.marginality;
+    }
+    samples.sort((a, b) => a - b);
+    const mid = samples[Math.floor(samples.length / 2)];
+    detail.push(
+      `think: ~${(mid / 1000).toFixed(1)}s typical, ${(samples[0] / 1000).toFixed(1)}–${(samples[samples.length - 1] / 1000).toFixed(1)}s over 12 draws ` +
+        `(marginality ${marginality.toFixed(2)})`,
+    );
+    detail.push(
+      `poll: ${pollDelay(settings.autopilot.intervalMs, h, preview)}ms this pass; ` +
+        `size jitter ±${Math.round(h.sizeJitterPct * 100)}%; breaks ${h.breakEveryHands > 0 ? `every ~${h.breakEveryHands} hands` : 'off'}`,
+    );
+  } else {
+    detail.push(`think: fixed ${settings.autopilot.actionDelayMs}ms — humanisation is off`);
+  }
+
+  // How often this spot would be played the other way. Sampled rather than
+  // rolled once, since a single draw only says what happened this time.
+  const m = settings.autopilot.mix;
+  if (m.enabled) {
+    const preview = makeRng(778899);
+    const input = {
+      action: decision.action,
+      sizeBB: decision.sizeBB,
+      ev: decision.ev,
+      street: decision.street,
+      potBB: spot.potBB,
+      chartWeight: decision.chartWeight,
+      alternatives: decision.alternatives,
+    };
+    let mixes = 0;
+    let note = '';
+    for (let i = 0; i < 200; i++) {
+      const r = pickMixed(input, m, preview);
+      if (r.mixed) mixes++;
+      else if (!note) note = r.note;
+    }
+    detail.push(
+      mixes > 0
+        ? `mixing: this spot plays the alternative about ${Math.round((mixes / 200) * 100)}% of the time`
+        : `mixing: always the best line here — ${note}`,
+    );
+  } else {
+    detail.push('mixing: off — the best line, every time');
+  }
+
+  return {
+    ok: outcome.ok,
+    message: `${decision.action}${decision.sizeBB ? ` ${decision.sizeBB}bb` : ''} — ${outcome.message}`,
+    detail,
+  };
+}
+
+export function isRunning(): boolean {
+  return running;
+}

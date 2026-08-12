@@ -1,0 +1,533 @@
+/**
+ * Preflop charts for No-Limit Hold'em cash games.
+ *
+ * Ranges are keyed by *players left to act behind hero* rather than by a
+ * position name, so one table serves 6-max, 8-max and full ring without a
+ * separate chart per seat count — a 9-max lojack and a 6-max under-the-gun
+ * face the same three opponents and should open the same range.
+ *
+ * These are solver-shaped ranges rounded to something a human can read, not
+ * an exact GTO solution. They are the baseline the decision engine starts
+ * from; equity, stack depth and the risk setting move it from there.
+ */
+
+import { intersectRange, parseRange, rangePercent, subtractRange, topFraction, unionRange, type Range } from './ranges';
+import { orderingFor } from './handOrder';
+
+export type Position = 'UTG' | 'UTG1' | 'UTG2' | 'LJ' | 'HJ' | 'CO' | 'BTN' | 'SB' | 'BB';
+
+export const POSITION_LABELS: Record<Position, string> = {
+  UTG: 'Under the gun',
+  UTG1: 'UTG+1',
+  UTG2: 'UTG+2',
+  LJ: 'Lojack',
+  HJ: 'Hijack',
+  CO: 'Cutoff',
+  BTN: 'Button',
+  SB: 'Small blind',
+  BB: 'Big blind',
+};
+
+/** Seats in acting order for a given table size, first to act first. */
+export interface PositionAssignment {
+  /** Seat index → position, for the seats that are in the hand. */
+  positions: Map<number, Position>;
+  /** The button was on a seat that is not in the hand, and was walked back. */
+  deadButton: boolean;
+}
+
+/**
+ * Name every seat's position, counting clockwise from the button.
+ *
+ * Split out of the table reader and made pure because it is the highest-
+ * consequence arithmetic in the app that nothing was checking: every preflop
+ * chart lookup is keyed on the answer, and being one seat out does not fail —
+ * it quietly plays UTG's range on the button.
+ *
+ * `ring` is every seat in clockwise order; `dealtRing` is the subset actually
+ * in the hand, in the same order; `dealerRingIdx` indexes into `ring`.
+ *
+ * A **dead button** — the marker on a seat that is not in the hand — is a real
+ * thing rather than a bad read, and abandoning the whole map over one used to
+ * stop the loop outright. The recovery is to count from the nearest seat that
+ * *is* in the hand, walking backwards: the acting order after the button is
+ * unchanged, and acting order is all a position is.
+ */
+export function assignPositions(ring: number[], dealtRing: number[], dealerRingIdx: number): PositionAssignment {
+  const positions = new Map<number, Position>();
+  const n = dealtRing.length;
+  if (dealerRingIdx < 0 || dealerRingIdx >= ring.length || n < 2) return { positions, deadButton: false };
+
+  let start = dealtRing.indexOf(ring[dealerRingIdx]);
+  let deadButton = false;
+  if (start < 0) {
+    deadButton = true;
+    for (let back = 1; back <= ring.length && start < 0; back++) {
+      start = dealtRing.indexOf(ring[(dealerRingIdx - back + ring.length) % ring.length]);
+    }
+  }
+  if (start < 0) return { positions, deadButton };
+
+  // `seatOrder` ends with BTN, SB, BB, so the button maps to index n-3 and the
+  // rest follows round. Heads-up has no slot to count from: the button posts
+  // the small blind and there is nothing between the two of them.
+  const order = seatOrder(n);
+  for (let k = 0; k < n; k++) {
+    const seatIdx = dealtRing[(start + k) % n];
+    positions.set(seatIdx, n === 2 ? (k === 0 ? 'BTN' : 'BB') : order[(((n - 3 + k) % n) + n) % n]);
+  }
+  return { positions, deadButton };
+}
+
+export function seatOrder(seats: number): Position[] {
+  switch (Math.max(2, Math.min(9, Math.round(seats)))) {
+    case 2:
+      return ['BTN', 'BB'];
+    case 3:
+      return ['BTN', 'SB', 'BB'];
+    case 4:
+      return ['CO', 'BTN', 'SB', 'BB'];
+    case 5:
+      return ['HJ', 'CO', 'BTN', 'SB', 'BB'];
+    case 6:
+      return ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+    case 7:
+      return ['UTG', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+    case 8:
+      return ['UTG', 'UTG1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+    default:
+      return ['UTG', 'UTG1', 'UTG2', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+  }
+}
+
+/** How many players still act after hero preflop (blinds included). */
+export function playersBehind(position: Position, seats: number): number {
+  const order = seatOrder(seats);
+  const idx = order.indexOf(position);
+  if (idx < 0) return 0;
+  // The blinds act last preflop, so "behind" is simply the rest of the order.
+  return order.length - 1 - idx;
+}
+
+/** True when hero acts after `other` on every postflop street. */
+export function isInPosition(hero: Position, other: Position, seats: number): boolean {
+  // Postflop order runs SB, BB, then the rest — the blinds are first, not last.
+  const order = seatOrder(seats);
+  const rotate = (p: Position): number => {
+    const i = order.indexOf(p);
+    if (i < 0) return 99;
+    const blinds = order.length - 2;
+    return i >= blinds ? i - blinds : i + 2;
+  };
+  return rotate(hero) > rotate(other);
+}
+
+// ── Raise-first-in ────────────────────────────────────────────────────────
+// Index = players left to act behind hero. 0 is the button (nobody behind but
+// the blinds have already been counted out of the order), 8 is a full-ring UTG.
+
+const RFI_NOTATION: string[] = [
+  // 0 behind — button, ~45%
+  '22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 95s+, 84s+, 74s+, 63s+, 53s+, 43s, A2o+, K7o+, Q8o+, J8o+, T8o+, 98o, 87o',
+  // 1 behind — cutoff, ~27%
+  '22+, A2s+, K5s+, Q7s+, J8s+, T8s+, 97s+, 86s+, 75s+, 65s, 54s, A8o+, KTo+, QTo+, JTo',
+  // 2 behind — hijack, ~21%
+  '22+, A2s+, K8s+, Q9s+, J9s+, T8s+, 97s+, 87s, 76s, 65s, ATo+, KJo+, QJo',
+  // 3 behind — lojack, ~18%
+  '22+, A2s+, K9s+, QTs+, J9s+, T9s, 98s, 87s, 76s, ATo+, KJo+, QJo',
+  // 4 behind, ~16%
+  '33+, A7s+, A5s-A2s, K9s+, QTs+, JTs, T9s, 98s, AJo+, KQo',
+  // 5 behind, ~14%
+  '44+, A8s+, A5s-A3s, KTs+, QTs+, JTs, T9s, AJo+, KQo',
+  // 6 behind, ~13%
+  '55+, A9s+, A5s-A4s, KTs+, QJs, JTs, AJo+, KQo',
+  // 7 behind, ~12%
+  '66+, A9s+, A5s, KTs+, QJs, JTs, AJo+, KQo',
+  // 8 behind — full-ring UTG, ~11%
+  '66+, ATs+, KTs+, QJs, JTs, AJo+, KQo',
+];
+
+/** Small blind open-raise when the pot is folded to it (~44%, raise-or-fold). */
+const SB_RFI =
+  '22+, A2s+, K2s+, Q5s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, A2o+, K8o+, Q9o+, J9o+, T9o, 98o';
+
+const rfiCache = new Map<string, Range>();
+
+function cached(key: string, build: () => Range): Range {
+  const hit = rfiCache.get(key);
+  if (hit) return hit;
+  const r = build();
+  rfiCache.set(key, r);
+  return r;
+}
+
+/** The open-raising range for a seat that is first in. */
+/**
+ * The opening range for a seat, optionally shifted wider or tighter.
+ *
+ * `shift` moves the lookup along the table above, which is ordered by players
+ * left to act: negative opens like a seat closer to the button (wider),
+ * positive like a seat further from it (tighter). One step is roughly the gap
+ * between the hijack at 21% and the cutoff at 27%.
+ *
+ * Shifting the lookup rather than filtering the result is the whole point. The
+ * setting this replaced compared each hand's chart WEIGHT against a threshold,
+ * and measured against 1,034 recorded preflop decisions that turned out to move
+ * seven of them: 99.3% of weights are exactly 0 or exactly 1, so a threshold
+ * anywhere in the middle is a threshold nothing crosses. Every range here is
+ * hand-curated, so stepping between them widens with real hands in a sensible
+ * order instead of inventing a percentile.
+ *
+ * SB and BB are unaffected: the blinds have their own ranges, and "open one
+ * seat wider" has no meaning in a seat with nobody left to act.
+ */
+export function openRange(position: Position, seats: number, shift = 0): Range {
+  if (position === 'BB') return cached('rfi:BB', () => parseRange('', 'BB (no RFI)'));
+  if (position === 'SB') return cached('rfi:SB', () => parseRange(SB_RFI, 'SB open'));
+  const step = Math.round(Number.isFinite(shift) ? shift : 0);
+  const behind = Math.max(
+    0,
+    Math.min(RFI_NOTATION.length - 1, playersBehind(position, seats) - 2 + step),
+  );
+  return cached(`rfi:${behind}`, () => parseRange(RFI_NOTATION[behind], `${position} open`));
+}
+
+// ── Facing a single raise ─────────────────────────────────────────────────
+
+const THREE_BET_VALUE_IP = 'TT+, AQs+, AKo';
+const THREE_BET_BLUFF_IP = 'A5s-A2s, KJs:0.5, QJs:0.5, JTs:0.5, T9s:0.4, 76s:0.3';
+const CALL_IP = '22-99, ATs-AJs, KTs+, QTs+, J9s+, T9s, 98s, 87s, 76s, 65s, AQo, AJo:0.6, KQo';
+
+const THREE_BET_VALUE_OOP = 'JJ+, AQs+, AKo';
+const THREE_BET_BLUFF_OOP = 'A5s-A3s, KJs:0.4, QJs:0.3';
+const CALL_OOP = '55-TT, AJs, ATs:0.5, KQs, KJs, QJs, JTs, T9s, AQo:0.7';
+
+const THREE_BET_VALUE_BB = 'TT+, AJs+, AQo+';
+const THREE_BET_BLUFF_BB = 'A5s-A2s, K9s:0.4, Q9s:0.3, J9s:0.3, T8s:0.3, 87s:0.3, 76s:0.3';
+const CALL_BB =
+  '22-99, A2s-ATs, K2s+, Q6s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, A8o-AJo, KTo+, QTo+, JTo, T9o';
+
+const THREE_BET_VALUE_SB = 'TT+, AJs+, AQo+';
+const THREE_BET_BLUFF_SB = 'A5s-A2s, K9s:0.5, QTs:0.4, JTs:0.4, T9s:0.3';
+const CALL_SB = '22-99, ATs-AJs, KQs, KJs, QJs, JTs, AQo:0.5';
+
+export interface VsRaiseCharts {
+  threeBet: Range;
+  call: Range;
+}
+
+/** Hero's response to one raise, by hero's seat relative to the raiser. */
+export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): VsRaiseCharts {
+  const key = `vsr:${hero === 'BB' ? 'BB' : hero === 'SB' ? 'SB' : isInPosition(hero, raiser, seats) ? 'IP' : 'OOP'}`;
+  const threeBet = cached(`${key}:3b`, () => {
+    switch (key) {
+      case 'vsr:BB':
+        return unionRange(parseRange(THREE_BET_VALUE_BB), parseRange(THREE_BET_BLUFF_BB), 'BB 3-bet');
+      case 'vsr:SB':
+        return unionRange(parseRange(THREE_BET_VALUE_SB), parseRange(THREE_BET_BLUFF_SB), 'SB 3-bet');
+      case 'vsr:IP':
+        return unionRange(parseRange(THREE_BET_VALUE_IP), parseRange(THREE_BET_BLUFF_IP), '3-bet in position');
+      default:
+        return unionRange(parseRange(THREE_BET_VALUE_OOP), parseRange(THREE_BET_BLUFF_OOP), '3-bet out of position');
+    }
+  });
+  const call = cached(`${key}:call`, () => {
+    switch (key) {
+      case 'vsr:BB':
+        return parseRange(CALL_BB, 'BB defend');
+      case 'vsr:SB':
+        return parseRange(CALL_SB, 'SB flat');
+      case 'vsr:IP':
+        return parseRange(CALL_IP, 'Call in position');
+      default:
+        return parseRange(CALL_OOP, 'Call out of position');
+    }
+  });
+  return { threeBet, call };
+}
+
+/** Hero's response to a 3-bet after opening. */
+export function vsThreeBetCharts(): VsRaiseCharts {
+  return {
+    threeBet: cached('vs3b:4b', () => parseRange('QQ+, AKs, AKo:0.7, A5s:0.4, A4s:0.3', '4-bet')),
+    call: cached('vs3b:call', () => parseRange('JJ, TT:0.6, 99:0.3, AQs, AJs:0.5, KQs:0.5, AQo:0.3', 'Call 3-bet')),
+  };
+}
+
+// ── Short-stack push/fold ─────────────────────────────────────────────────
+// Nash-flavoured jamming ranges for the sub-15bb spots that show up constantly
+// in low-stakes games. Keyed by effective stack in big blinds.
+
+const SHOVE_BY_STACK: Array<{ maxBB: number; byBehind: string[] }> = [
+  {
+    maxBB: 8,
+    byBehind: [
+      '22+, A2s+, K2s+, Q4s+, J6s+, T6s+, 96s+, 86s+, 75s+, 64s+, 54s, A2o+, K5o+, Q8o+, J8o+, T8o+, 98o',
+      '22+, A2s+, K5s+, Q7s+, J8s+, T8s+, 97s+, 87s, 76s, A2o+, K8o+, Q9o+, J9o+, T9o',
+      '22+, A2s+, K7s+, Q9s+, J9s+, T9s, 98s, A5o+, K9o+, QTo+, JTo',
+      '22+, A2s+, K9s+, QTs+, JTs, A7o+, KTo+, QJo',
+      '22+, A4s+, KTs+, QJs, A9o+, KJo+',
+    ],
+  },
+  {
+    maxBB: 12,
+    byBehind: [
+      '22+, A2s+, K2s+, Q6s+, J7s+, T7s+, 97s+, 86s+, 76s, 65s, A2o+, K7o+, Q9o+, J9o+, T9o',
+      '22+, A2s+, K6s+, Q8s+, J8s+, T8s+, 97s+, 87s, A2o+, K9o+, QTo+, JTo',
+      '22+, A2s+, K8s+, Q9s+, J9s+, T9s, A7o+, KTo+, QJo',
+      '22+, A4s+, KTs+, QJs, A9o+, KJo+',
+      '33+, A7s+, A5s, KJs+, ATo+, KQo',
+    ],
+  },
+  {
+    maxBB: 15,
+    byBehind: [
+      '22+, A2s+, K5s+, Q8s+, J8s+, T8s+, 97s+, 87s, A2o+, K9o+, QTo+, JTo',
+      '22+, A2s+, K8s+, Q9s+, J9s+, T9s, A5o+, KTo+, QJo',
+      '22+, A4s+, K9s+, QTs+, JTs, A8o+, KJo+',
+      '33+, A7s+, A5s, KTs+, QJs, ATo+, KQo',
+      '55+, A9s+, KJs+, AJo+',
+    ],
+  },
+];
+
+/** Jamming range for a short stack that is first into the pot; null if too deep. */
+export function shoveRange(position: Position, seats: number, effectiveBB: number): Range | null {
+  const tier = SHOVE_BY_STACK.find((t) => effectiveBB <= t.maxBB);
+  if (!tier) return null;
+  const behind = position === 'SB' ? 0 : Math.max(0, Math.min(tier.byBehind.length - 1, playersBehind(position, seats) - 2));
+  return cached(`shove:${tier.maxBB}:${behind}`, () => parseRange(tier.byBehind[behind], `Jam ${effectiveBB.toFixed(0)}bb`));
+}
+
+// ── Villain range estimation (feeds the postflop equity calc) ─────────────
+
+/** A measured read on one player, as `opponents.ts` reports it. */
+export interface ObservedVillain {
+  /** Hands seen. The number that decides whether the rest is worth anything. */
+  hands: number;
+  /** Fraction of hands entered voluntarily, or null when the sample is thin. */
+  vpip: number | null;
+  /** Fraction raised preflop. */
+  pfr: number | null;
+}
+
+/**
+ * Below this many hands a measured frequency is noise wearing a percentage
+ * sign, and the chart is the better guess. Above it the read takes over
+ * gradually rather than at a step, so one hand either side of the threshold
+ * cannot swing a range from 15 per cent to 60.
+ */
+export const READ_MIN_HANDS = 20;
+export const READ_FULL_HANDS = 60;
+
+/**
+ * How far to trust a read over the chart: 0 at the minimum sample, 1 once it is
+ * solid. Deliberately linear — there is no evidence for a fancier curve, and an
+ * honest ramp is easier to reason about when a range looks wrong.
+ */
+export function readWeight(hands: number): number {
+  if (hands < READ_MIN_HANDS) return 0;
+  if (hands >= READ_FULL_HANDS) return 1;
+  return (hands - READ_MIN_HANDS) / (READ_FULL_HANDS - READ_MIN_HANDS);
+}
+
+export interface VillainRangeInput {
+  /** Villain's seat, when we know it. */
+  position?: Position | null;
+  seats: number;
+  /** Did they take the preflop initiative? */
+  wasPreflopAggressor: boolean;
+  /** Did they call a raise rather than make one? */
+  calledPreflop: boolean;
+  /**
+   * The raise they called was a 3-bet. Callers of 3-bets hold a twentieth of
+   * the deck, not the quarter an ordinary caller does, and modelling one as
+   * the other inflates hero's equity on every street of a 3-bet pot.
+   */
+  calledThreeBet?: boolean;
+  /** Villain's aggression on the current street: 0 = passive, 1 = bet, 2 = raised. */
+  streetAggression: number;
+  /** Bet size as a fraction of the pot, when they bet. */
+  betToPot: number;
+  street: 'preflop' | 'flop' | 'turn' | 'river';
+  /**
+   * Return the range they arrive on this street with, before this street's
+   * betting narrows it.
+   *
+   * Used by the caller that intends to do its own, board-aware narrowing —
+   * applying both would tighten the range twice for the same bet.
+   */
+  ignoreStreetAction?: boolean;
+  /**
+   * What this particular player has actually been doing, when enough of them
+   * has been seen to mean anything.
+   *
+   * Everything above this line describes how somebody in that seat *ought* to
+   * play. That is the right starting guess and the wrong finishing one: the
+   * charts assume an opponent who folds the hands they should fold, and the two
+   * mistakes that decide a low-stakes game are playing far too many hands and
+   * never folding once money is in. Recorded play at this app's own tables has
+   * had a player entering 78 per cent of pots sitting next to two entering 7,
+   * and giving both of them a button-opening range models neither.
+   */
+  observed?: ObservedVillain | null;
+}
+
+const CONTINUE_TIGHT = 'TT+, AQs+, AKo';
+const CONTINUE_MEDIUM = '77+, ATs+, KTs+, QTs+, JTs, T9s, AJo+, KQo';
+const CONTINUE_WIDE =
+  '22+, A2s+, K7s+, Q8s+, J8s+, T8s+, 97s+, 86s+, 76s, 65s, A8o+, KTo+, QTo+, JTo';
+/**
+ * What a call of a 3-bet arrives with: strong pairs and big broadway, a few
+ * slowplayed monsters, and very little else. About 5% of hands — the range
+ * that flat-called 30 big blinds is not the range that flat-called two and a
+ * half.
+ */
+const THREE_BET_CALLER =
+  'AA:0.15, KK:0.2, QQ:0.4, JJ, TT, 99:0.6, 88:0.4, AQs, AJs, ATs:0.4, KQs:0.6, QJs:0.3, JTs:0.3, AQo:0.5, AKo:0.2';
+
+/**
+ * What a seat that *raised* holds.
+ *
+ * Everywhere but the big blind that is the opening range. The big blind never
+ * opens — the pot is never folded to it — so `openRange('BB')` is deliberately
+ * empty, and reaching for it here handed the equity solver a range with nothing
+ * in it. A raise out of the big blind is a 3-bet, so that is the chart it gets.
+ */
+function raiserRange(position: Position, seats: number): Range {
+  if (position === 'BB') {
+    return cached('villain:bb-raise', () =>
+      unionRange(parseRange(THREE_BET_VALUE_BB), parseRange(THREE_BET_BLUFF_BB), 'BB raise'),
+    );
+  }
+  return openRange(position, seats);
+}
+
+/**
+ * What a seat that *called* a raise holds.
+ *
+ * The blinds are the common case and the one that was wrong: a big blind that
+ * called did not open the pot, so subtracting 3-bets from an opening range it
+ * never had produced an empty range — and an empty range falls through the
+ * equity solver as "any two cards", which is the widest possible read and the
+ * one that talks you into every call. They defend, so they get a defending
+ * range.
+ */
+function callerRange(position: Position | null | undefined, seats: number): Range {
+  if (position === 'BB') return cached('villain:bb-call', () => parseRange(CALL_BB, 'BB defend'));
+  if (position === 'SB') return cached('villain:sb-call', () => parseRange(CALL_SB, 'SB flat'));
+  // A caller in a seat that could have opened has the opening range minus the
+  // hands they would have 3-bet instead.
+  const opener = position ? openRange(position, seats) : parseRange(CONTINUE_WIDE);
+  return subtractRange(opener, parseRange(THREE_BET_VALUE_IP), 'Caller');
+}
+
+/**
+ * A defensible guess at what villain holds, used as the opponent range for the
+ * equity solve. Deliberately conservative: assuming a villain is wider than
+ * they are inflates hero equity and turns a fold into a call, which is the
+ * expensive direction to be wrong in.
+ */
+export function estimateVillainRange(input: VillainRangeInput): Range {
+  const { position, seats, wasPreflopAggressor, calledPreflop, streetAggression, betToPot, street } = input;
+
+  let base: Range;
+  if (position && wasPreflopAggressor) {
+    base = raiserRange(position, seats);
+  } else if (calledPreflop && input.calledThreeBet) {
+    base = cached('villain:3b-call', () => parseRange(THREE_BET_CALLER, 'Called a 3-bet'));
+  } else if (calledPreflop) {
+    base = callerRange(position, seats);
+  } else {
+    base = parseRange(CONTINUE_WIDE, 'Unknown');
+  }
+
+  // Replace the chart's assumption with what this player actually does, to the
+  // extent the sample supports it.
+  //
+  // The frequency used has to match the action taken, which is the whole trick.
+  // Somebody who raises 30 per cent of hands and enters 60 is holding a very
+  // different range when they raise than when they limp, and using VPIP for
+  // both would put their calling hands into their raising range and read every
+  // raise as far weaker than it is. So a raise is sized by PFR and a call by
+  // the gap between the two — the hands they play but do not raise.
+  const observed = input.observed;
+  // A read never overrides a 3-bet call: VPIP measures how often they play
+  // ordinary pots, and no read makes a 30bb flat out of a 60% VPIP wide.
+  if (observed && observed.hands >= READ_MIN_HANDS && !input.calledThreeBet) {
+    const weight = readWeight(observed.hands);
+    const vpip = observed.vpip;
+    const pfr = observed.pfr;
+    let measured: number | null = null;
+    let what = '';
+
+    if (wasPreflopAggressor && pfr !== null && pfr > 0) {
+      measured = pfr;
+      what = 'raises';
+    } else if (calledPreflop && vpip !== null && pfr !== null) {
+      const calling = Math.max(0.01, vpip - pfr);
+      measured = calling;
+      what = 'limps and calls';
+    } else if (vpip !== null && vpip > 0) {
+      measured = vpip;
+      what = 'plays';
+    }
+
+    if (measured !== null) {
+      // Blend the widths rather than the ranges. Two ranges built from an
+      // ordering are nested, so mixing their widths and rebuilding gives the
+      // same answer as mixing the ranges themselves and costs one pass instead
+      // of a union over 169 classes.
+      const chartWidth = rangePercent(base);
+      const width = chartWidth + (measured - chartWidth) * weight;
+      const ordering = orderingFor(Math.max(1, seats - 1));
+      base = topFraction(
+        Math.min(0.95, Math.max(0.02, width)),
+        ordering,
+        `${(measured * 100).toFixed(0)}% ${what} (${observed.hands} hands)`,
+      );
+    }
+  }
+
+  // Last line of defence. An empty range is not a read, it is the absence of
+  // one, and every consumer downstream treats it as "any two cards" — the
+  // widest read available and the one that argues for calling everything.
+  if (base.weights.size === 0) base = parseRange(CONTINUE_WIDE, 'Unknown');
+
+  if (street === 'preflop' || input.ignoreStreetAction) return base;
+
+  // Postflop aggression narrows the range. Bet sizing narrows it further: a
+  // pot-sized turn barrel is a much stronger signal than a third-pot stab.
+  //
+  // Narrows — it does not *replace*. These used to swap the arrival range for
+  // a fixed chart, which cut both ways and both ways were wrong: a capped
+  // caller who check-raised was assigned TT+/AQs+ — hands their preflop line
+  // already denied them, making their raise look far stronger than their range
+  // allows — and a tight opener who bet small was handed the full wide chart,
+  // making the bet look weaker than the range behind it. The fixed charts stay
+  // as the *shape* of the narrowing; the intersection keeps it inside what
+  // they arrived with, and when the two barely overlap, the strongest slice of
+  // the range they do have is the honest read.
+  const narrow = (target: Range, label: string): Range => {
+    const both = intersectRange(base, target, label);
+    if (rangePercent(both) >= 0.015) return both;
+    const ordering = orderingFor(Math.max(1, seats - 1));
+    for (const frac of [0.05, 0.1, 0.2, 0.35, 0.5, 0.75]) {
+      const cut = intersectRange(base, topFraction(frac, ordering), label);
+      if (rangePercent(cut) >= 0.015) return cut;
+    }
+    return base;
+  };
+  if (streetAggression >= 2) {
+    return narrow(unionRange(parseRange(CONTINUE_TIGHT), parseRange('A5s-A2s:0.3')), 'Raised');
+  }
+  if (streetAggression === 1) {
+    if (betToPot >= 0.85) return narrow(parseRange(CONTINUE_TIGHT), 'Large bet');
+    if (betToPot >= 0.5) return narrow(parseRange(CONTINUE_MEDIUM), 'Half-pot+ bet');
+    return narrow(parseRange(CONTINUE_WIDE), 'Small bet');
+  }
+  // Checked to us — they still hold their whole continuing range, minus the
+  // very top of it on later streets where they would nearly always bet.
+  if (street === 'river') return subtractRange(base, parseRange('AA, KK'), 'Checked river');
+  return base;
+}

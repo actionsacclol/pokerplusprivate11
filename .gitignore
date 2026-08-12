@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.local
+.env
+.env.*
+settings.json
+legacy-python/__pycache__/
+legacy-python/screenshots/
+.DS_Store
+Thumbs.db
+*.log
+tests/.build/

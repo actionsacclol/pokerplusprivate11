@@ -1,0 +1,29 @@
+{
+    "theme": "modern",
+    "coordinates": {
+        "full_table": {
+            "left": -1467,
+            "top": 144,
+            "right": -126,
+            "bottom": 974
+        },
+        "community_cards": {
+            "left": 772,
+            "top": 362,
+            "right": 1392,
+            "bottom": 590
+        },
+        "hole_cards": {
+            "left": -1452,
+            "top": 336,
+            "right": -288,
+            "bottom": 902
+        }
+    },
+    "risk_level": "balanced",
+    "username": "your-username-here",
+    "api_key": "your-openai-api-key-here",
+    "auto_save_screenshots": true,
+    "sound_notifications": false,
+    "analysis_timeout": 30
+} 

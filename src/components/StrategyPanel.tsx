@@ -1,0 +1,289 @@
+/**
+ * The strategy panel: the numbers the engine plays by, as sliders and profiles.
+ *
+ * These four were constants in `decision.ts` — three ternaries on the risk
+ * style, reachable only by editing the source and rebuilding. Worse, one of
+ * them ("aggressive") moved the value gate and the bet margin but did nothing
+ * whatever to whether hero continues against a bet, which is the half most
+ * people mean by aggressive. Hence the fourth slider, which did not exist as a
+ * concept before: how hard to narrow a villain's range when they bet.
+ *
+ * Built-ins are read-only on purpose. They are defined in code so that a later
+ * change to what "Balanced" means reaches every install, rather than freezing
+ * whatever it meant on the day somebody first opened this page. Copy one to get
+ * something you can edit.
+ *
+ * Every slider says what it does to the play in plain words, because a number
+ * between 0.45 and 0.85 with no units is not a setting anybody can reason
+ * about.
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import { Copy, Check, Trash2 } from 'lucide-react';
+import { BUILT_IN_PROFILES, PROFILE_LIMITS, type StrategyProfile } from '@shared/types';
+import { Card, GhostButton, Section, TextInput } from './common';
+import { useAppState } from '../state/AppStateProvider';
+import { useToast } from '../state/ToastProvider';
+import { cls } from '../utils/format';
+
+/**
+ * What each dial does, labelled at the ENDS OF THE SLIDER rather than by the
+ * direction of the underlying number.
+ *
+ * The first version carried an `invert` flag because some of these read
+ * backwards — a higher `preflopGate` plays FEWER hands. Applying that flag by
+ * hand got two of the four labels the wrong way round, so the panel told you
+ * that sliding right bet thinner when it did the opposite. There is no flag
+ * now: `atMin` is what you get at the left end and `atMax` at the right, which
+ * is the only thing the reader can see and so the only thing worth naming.
+ */
+const KNOBS = [
+  {
+    key: 'openShift' as const,
+    label: 'Preflop range',
+    limits: PROFILE_LIMITS.openShift,
+    atMin: 'Wider — opens like a seat nearer the button',
+    atMax: 'Tighter — opens like a seat further from it',
+    describe: (v: number) =>
+      v === 0
+        ? 'opens the standard range for each seat'
+        : v < 0
+          ? `opens as if ${Math.abs(v)} seat${Math.abs(v) === 1 ? '' : 's'} later — wider`
+          : `opens as if ${v} seat${v === 1 ? '' : 's'} earlier — tighter`,
+  },
+  {
+    key: 'valueGate' as const,
+    label: 'Value bet threshold',
+    limits: PROFILE_LIMITS.valueGate,
+    atMin: 'Bets thinner, more often',
+    atMax: 'Only bets strong hands',
+    describe: (v: number) => `needs ${(v * 100).toFixed(0)}% equity to bet or raise for value`,
+  },
+  {
+    key: 'betMargin' as const,
+    label: 'Bet margin',
+    limits: PROFILE_LIMITS.betMargin,
+    atMin: 'Takes any edge',
+    atMax: 'Needs a clear edge before betting',
+    describe: (v: number) => `a bet must beat checking by ${(v * 100).toFixed(1)}% of the pot`,
+  },
+  {
+    key: 'villainTightness' as const,
+    label: 'Trust in their bets',
+    limits: PROFILE_LIMITS.villainTightness,
+    atMin: 'Sceptical — they bet a wide range, so call more',
+    atMax: 'Literal — a bet means a hand, so fold more',
+    describe: (v: number) =>
+      v >= 0.95
+        ? 'assumes a bettor holds the top of their range'
+        : `widens the range it puts a bettor on by ${(((1 - v) / v) * 100).toFixed(0)}%`,
+  },
+];
+
+function Slider({
+  value,
+  limits,
+  onChange,
+  disabled,
+}: {
+  value: number;
+  limits: { min: number; max: number; step: number };
+  onChange: (v: number) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <input
+      type="range"
+      min={limits.min}
+      max={limits.max}
+      step={limits.step}
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className={cls('w-full accent-krypt-purple', disabled && 'opacity-40 cursor-not-allowed')}
+    />
+  );
+}
+
+export function StrategyPanel() {
+  const toast = useToast();
+  // Through the shared settings, deliberately. Activating used to go down its
+  // own IPC channel, which updated the store but left the renderer's copy of
+  // the settings untouched — so the header still showed whatever profile it had
+  // been told about last, while the engine played this one. One writer, one
+  // refresh, and the two controls cannot disagree.
+  const { settings, saveSettings } = useAppState();
+  const [profiles, setProfiles] = useState<StrategyProfile[]>(BUILT_IN_PROFILES);
+
+  const [draft, setDraft] = useState<StrategyProfile | null>(null);
+
+  const load = useCallback(async () => {
+    const res = await window.krypt.profiles.profiles();
+    if (res.ok && res.data) {
+      setProfiles(res.data.profiles);
+      setDraft((d) => d ?? res.data!.profiles.find((p) => p.id === res.data!.activeId) ?? null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const activeId = settings.activeProfileId;
+  const selected = draft ?? profiles.find((p) => p.id === activeId) ?? profiles[0];
+  const isBuiltIn = Boolean(selected?.builtIn);
+  const dirty =
+    selected && !isBuiltIn && JSON.stringify(selected) !== JSON.stringify(profiles.find((p) => p.id === selected.id));
+
+  const pick = (p: StrategyProfile): void => setDraft(p);
+
+  const activate = async (id: string): Promise<void> => {
+    // `style` rides along because it is still the fallback when no profile
+    // matches; leaving it stale would desync the fallback instead of the UI.
+    const style = id === 'tight' ? 'conservative' : id === 'aggressive' ? 'aggressive' : 'balanced';
+    await saveSettings({ activeProfileId: id, style });
+    toast.success('Profile is live.');
+  };
+
+  const save = async (): Promise<void> => {
+    if (!selected || isBuiltIn) return;
+    const res = await window.krypt.profiles.save(selected);
+    if (res.ok && res.data) {
+      setProfiles(res.data);
+      // Re-read from what the store actually kept: the clamps live there, so a
+      // value pulled back to the edge should show as the edge, not as typed.
+      setDraft(res.data.find((p) => p.id === selected.id) ?? null);
+      toast.success(res.message);
+    } else toast.error(res.message);
+  };
+
+  const copy = async (): Promise<void> => {
+    if (!selected) return;
+    const copyOf: StrategyProfile = {
+      ...selected,
+      id: `p${Date.now().toString(36)}`,
+      name: `${selected.name} copy`,
+      builtIn: undefined,
+    };
+    const res = await window.krypt.profiles.save(copyOf);
+    if (res.ok && res.data) {
+      setProfiles(res.data);
+      setDraft(res.data.find((p) => p.id === copyOf.id) ?? null);
+      toast.success('Copied — this one is yours to edit.');
+    } else toast.error(res.message);
+  };
+
+  const remove = async (): Promise<void> => {
+    if (!selected || isBuiltIn) return;
+    const res = await window.krypt.profiles.remove(selected.id);
+    if (res.ok && res.data) {
+      setProfiles(res.data);
+      setDraft(null);
+      await load();
+      toast.success(res.message);
+    } else toast.error(res.message);
+  };
+
+  if (!selected) return null;
+
+  return (
+    <Section
+      title="Strategy profiles"
+      description="The numbers the engine plays by. The live profile applies to the advisor and the autopilot alike."
+    >
+      <div className="grid gap-3">
+        <Card className="flex flex-wrap items-center gap-2">
+          {profiles.map((p) => (
+            <button
+              key={p.id}
+              onClick={() => pick(p)}
+              className={cls(
+                'rounded-lg border px-3 py-1.5 text-xs transition',
+                selected.id === p.id
+                  ? 'border-krypt-purple/50 bg-krypt-purple/15 text-white'
+                  : 'border-white/10 bg-white/[0.03] text-krypt-muted hover:text-white',
+              )}
+            >
+              {p.name}
+              {activeId === p.id && <span className="ml-1.5 text-emerald-300">● live</span>}
+            </button>
+          ))}
+        </Card>
+
+        <Card className="grid gap-5">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            {isBuiltIn ? (
+              <div className="text-sm text-white/90">
+                {selected.name}
+                <span className="ml-2 text-xs text-krypt-muted">built in — copy it to make changes</span>
+              </div>
+            ) : (
+              <div className="flex-1 min-w-[220px]">
+                <TextInput
+                  value={selected.name}
+                  onChange={(name) => setDraft({ ...selected, name })}
+                  placeholder="Profile name"
+                />
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <GhostButton onClick={() => void copy()}>
+                <Copy className="h-4 w-4" />
+                Copy
+              </GhostButton>
+              {!isBuiltIn && (
+                <>
+                  <GhostButton onClick={() => void save()} disabled={!dirty}>
+                    Save
+                  </GhostButton>
+                  <GhostButton destructive onClick={() => void remove()}>
+                    <Trash2 className="h-4 w-4" />
+                  </GhostButton>
+                </>
+              )}
+              {activeId !== selected.id && (
+                <GhostButton onClick={() => void activate(selected.id)}>
+                  <Check className="h-4 w-4" />
+                  Make live
+                </GhostButton>
+              )}
+            </div>
+          </div>
+
+          {KNOBS.map((k) => {
+            const v = selected[k.key];
+            return (
+              <div key={k.key}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-sm text-white/90">{k.label}</span>
+                  <span className="text-[11px] font-mono text-krypt-muted">
+                    {k.limits.step >= 1 ? (v > 0 ? `+${v}` : String(v)) : v.toFixed(3)}
+                  </span>
+                </div>
+                <div className="mt-1.5">
+                  <Slider
+                    value={v}
+                    limits={k.limits}
+                    disabled={isBuiltIn}
+                    onChange={(next) => setDraft({ ...selected, [k.key]: next })}
+                  />
+                </div>
+                <div className="mt-1 flex justify-between gap-4 text-[10px] text-krypt-muted/70">
+                  <span>{k.atMin}</span>
+                  <span>{k.atMax}</span>
+                </div>
+                <div className="mt-1 text-xs text-krypt-muted">{k.describe(v)}</div>
+              </div>
+            );
+          })}
+
+          {dirty && (
+            <div className="text-xs text-amber-300/90">
+              Unsaved changes — nothing reaches the engine until you save.
+            </div>
+          )}
+        </Card>
+      </div>
+    </Section>
+  );
+}

@@ -1,0 +1,974 @@
+/**
+ * The contract between the Electron main process and the renderer.
+ *
+ * Every IPC handler returns `IpcResult` and never throws across the boundary
+ * (kryptguidelines §4.3): a thrown error gets swallowed by Electron and the UI
+ * cheerfully reports success for a no-op. Catch inside, return the result,
+ * toast it.
+ */
+
+export interface IpcResult<T = void> {
+  ok: boolean;
+  message: string;
+  data?: T;
+}
+
+export function ok<T>(data?: T, message = ''): IpcResult<T> {
+  return { ok: true, message, data };
+}
+
+/**
+ * `T = never` rather than `void`: a failure carries no data, and defaulting to
+ * `never` makes `fail(...)` assignable to `IpcResult<anything>`. With `void`,
+ * every handler that can both succeed with data and fail infers a useless
+ * `IpcResult<Data> | IpcResult<void>` union and stops type-checking.
+ */
+export function fail<T = never>(message: string): IpcResult<T> {
+  return { ok: false, message };
+}
+
+// ── Screen geometry ───────────────────────────────────────────────────────
+
+/** Absolute virtual-screen rectangle in physical pixels. */
+export interface ScreenRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Absolute virtual-screen point in physical pixels. */
+export interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+// ── Table read ────────────────────────────────────────────────────────────
+
+export interface CardRead {
+  /** Card index 0..51, or -1 when unrecognised. */
+  card: number;
+  /** Match confidence 0..1. */
+  confidence: number;
+  /** Debug PNG of the crop, only populated when diagnostics are on. */
+  cropPng?: string;
+}
+
+export interface NumberRead {
+  value: number;
+  raw: string;
+  confidence: number;
+}
+
+/**
+ * Whose turn it is, read off the action bar.
+ *
+ * `ours` means the client is showing Fold/Call/Raise — a real decision. Most
+ * clients show a different, pre-action bar when it is someone else's turn, and
+ * telling the two apart is what stops the app advising on a spot you cannot
+ * act on.
+ */
+export type TurnState = 'ours' | 'theirs' | 'no-hand' | 'unknown';
+
+/** The flattened table state the decision engine consumes. */
+export interface TableRead {
+  at: number;
+  heroCards: CardRead[];
+  boardCards: CardRead[];
+  pot: NumberRead | null;
+  heroStack: NumberRead | null;
+  toCall: NumberRead | null;
+  villainStacks: NumberRead[];
+  /** Lowest confidence across everything the decision actually depends on. */
+  confidence: number;
+  warnings: string[];
+  ms: number;
+
+  /**
+   * Set when the read is self-contradictory and must not be solved, with the
+   * reason. Distinct from `warnings`, which are things worth saying about a
+   * read that is still usable.
+   */
+  blocking: string | null;
+
+  turn: TurnState;
+  /** Hero's seat name, once the anchor has resolved one. */
+  heroPosition: string | null;
+  /** Opponents still holding cards, when the seats could be read. */
+  liveVillains: number | null;
+  /** True when hero's cards are dealt but still face down. */
+  cardsFaceDown: boolean;
+}
+
+// ── Browser read path ─────────────────────────────────────────────────────
+//
+// The poker client turned out to be a hybrid: a canvas for the felt, with every
+// value we need — names, stacks, bets, pot, blinds, buttons — layered on top as
+// real DOM text. So the app reads the DOM over the DevTools Protocol instead of
+// looking at pixels. Exact numbers, no calibration, no OCR.
+
+export interface BrowserStatus {
+  /** A browser is listening on the debugging port. */
+  running: boolean;
+  /** We hold an open CDP session to the Stake tab. */
+  connected: boolean;
+  /** The poker table's iframe context was found inside that tab. */
+  frameFound: boolean;
+  port: number;
+  pageUrl: string | null;
+  frameUrl: string | null;
+  message: string;
+  /** Path to the browser executable that will be launched. */
+  browserPath: string | null;
+}
+
+export interface DomSeat {
+  index: number;
+  name: string;
+  stackBB: number;
+  betBB: number;
+  /**
+   * Which extraction strategy produced `betBB`, or null when nothing was
+   * found. Zero-with-a-source is a check; zero-with-no-source is a miss, and
+   * the two are otherwise indistinguishable in the logs.
+   */
+  betSource: string | null;
+  /** The action badge printed on the seat — "Fold", "Call", "Raise". */
+  lastAction: string | null;
+  empty: boolean;
+  folded: boolean;
+  /** In this hand, as opposed to merely sitting at the table. */
+  dealtIn: boolean;
+  /** On the clock right now. */
+  active: boolean;
+  dealer: boolean;
+  hero: boolean;
+  position: string | null;
+  cards: string[];
+  /** Card elements that could not be read — face down, or mid-flip. */
+  faceDown: number;
+}
+
+/**
+ * A number on the table that looked like a bet and was not claimed by a seat.
+ *
+ * Kept because "no bet was read" has two completely different causes and the
+ * logs could not tell them apart: either nothing on the page matched, or
+ * something matched and the geometry turned it down. The first is a selector
+ * that has gone stale, the second is a threshold that is too tight, and they
+ * are fixed in opposite directions. This says which, from the recording, rather
+ * than from another session spent guessing.
+ */
+export interface BetCandidate {
+  classes: string;
+  text: string;
+  x: number;
+  y: number;
+  /** Distance to the closest seat, and to the middle of the table. */
+  toSeat: number;
+  toMiddle: number;
+  /** The limits it was measured against, so a near miss is recognisable. */
+  radius: number;
+  potZone: number;
+}
+
+export interface DomTable {
+  at: number;
+  ms: number;
+  tableId: string | null;
+  seats: DomSeat[];
+  seatCount: number;
+  /** Players dealt into this hand. */
+  dealtIn: number;
+  heroIndex: number;
+  heroPosition: string | null;
+  board: string[];
+  potBB: number;
+  toCallBB: number;
+  heroStackBB: number;
+  smallBlind: number;
+  bigBlind: number;
+  /** Table currency per big blind; every *BB field above is already divided. */
+  chipsPerBB: number;
+  turn: TurnState;
+  buttons: string[];
+  /**
+   * The sizing preset buttons the client is actually showing, verbatim.
+   *
+   * Carried through rather than assumed. The sizing mapper used to match
+   * against a hard-coded list of labels this client was *expected* to render,
+   * and a preset resolved by guesswork is a preset that cannot be clicked.
+   */
+  presets: string[];
+  /**
+   * Whether the client is showing an enabled amount box right now.
+   *
+   * The other half of "can this raise actually be sized". Short-stacked, this
+   * client drops the preset row *and* the box and offers a single All-In
+   * instead — so a plan that types a number has nowhere to type it, exactly as
+   * a plan that clicks a preset has nothing to click. Both have to be known
+   * before a raise is planned, not discovered when the click fails.
+   */
+  hasBetInput: boolean;
+  openButton: ScreenPoint | null;
+  /**
+   * The "Deal Option" prompt's answers, when the client is showing it.
+   *
+   * It appears once the money is in with cards to come, over the top of the
+   * table, on a five-second clock. Empty when there is no prompt.
+   */
+  dealOptions: { accept: string | null; decline: string | null } | null;
+  /**
+   * The client's "are you sure you want to fold?" dialog, when it is up.
+   *
+   * `canCheck` is the client telling us a free check is available — which is
+   * also the client telling us the solver got the spot wrong, because folding
+   * for nothing is never right.
+   */
+  confirmFold: { canCheck: boolean } | null;
+  cardsFaceDown: boolean;
+  warnings: string[];
+  blocking: string | null;
+  unknownCards: number;
+  /** Bet-shaped numbers on the table that no seat claimed. Usually empty. */
+  betCandidates: BetCandidate[];
+  /** Tables mounted in the page, and how many are on screen. Normally 1 and 1. */
+  tables: { total: number; visible: number };
+}
+
+/**
+ * A card face the app has seen but cannot name yet.
+ *
+ * The client's cards are pure vector art — no text in the SVG at all — so they
+ * are recognised by fingerprint rather than read. Rank and suit are separate
+ * paths, which is what keeps this to 17 answers instead of 52: teach the app
+ * every rank once and every suit once and the whole deck resolves.
+ */
+export interface UnknownCardView {
+  key: string;
+  rankKnown: boolean;
+  suitKnown: boolean;
+  /** The actual face, so the UI can show what it is asking about. */
+  svgDataUri: string;
+  source: string;
+  seenAt: number;
+  count: number;
+}
+
+export interface CardBookState {
+  ranksKnown: number;
+  suitsKnown: number;
+  complete: boolean;
+  missingRanks: string[];
+  missingSuits: string[];
+  unknown: UnknownCardView[];
+}
+
+// ── Autopilot ─────────────────────────────────────────────────────────────
+//
+// Read, solve, act, with nobody in between. Every setting below exists because
+// the loop refuses rather than improvises: the interesting question is not what
+// it does but what makes it stop.
+
+// Re-exported so the renderer gets the humanisation contract from the same
+// place as the rest of the settings, without reaching into the engine barrel.
+export type { HumanizeSettings, HumanizePresetName, MixSettings } from './poker/humanize';
+export { DEFAULT_HUMANIZE, DEFAULT_MIX, HUMANIZE_PRESETS } from './poker/humanize';
+
+import type { HumanizeSettings, MixSettings } from './poker/humanize';
+import { DEFAULT_HUMANIZE, DEFAULT_MIX } from './poker/humanize';
+
+export interface AutopilotSettings {
+  /** How often to look at the table. */
+  intervalMs: number;
+  /** Pause between deciding and clicking, so the client has settled. */
+  actionDelayMs: number;
+  /** Below this, the loop stops instead of acting. */
+  minConfidence: number;
+  /** Stop once down this many big blinds from where the session started. */
+  stopLossBB: number;
+  /** Stop once up this many. 0 disables. */
+  stopWinBB: number;
+  /** Stop after this many hands. 0 disables. */
+  maxHands: number;
+  /** Stop after this long. 0 disables. */
+  maxMinutes: number;
+  /**
+   * Let it stack off unattended. Off by default: an all-in has no undo, and
+   * postflop this client has no Max button, so the size cannot be clicked.
+   */
+  allowAllIn: boolean;
+  /**
+   * What to answer when the client offers to run the board more than once.
+   *
+   * The choice is EV-neutral — the extra runs are dealt from the same remaining
+   * deck, so equity does not move — and only lowers variance. `leave` lets the
+   * prompt's own clock decide, which is what happened before this existed.
+   *
+   * `mixed` is the default, and the reason is not EV. Answering every prompt,
+   * the same way, inside the same one-second window is the most mechanical
+   * thing this loop does: it is the one decision in the game a real player is
+   * openly inconsistent about, and it was the only one here nailed to a
+   * constant. Every other timing choice in the app is drawn from a
+   * distribution; so is this one now.
+   */
+  dealOption: DealOptionChoice;
+  /**
+   * Timing and sizing realism. Defined next to the model that consumes it
+   * (shared/poker/humanize.ts) rather than here, because every number in it
+   * only means something in terms of that model.
+   *
+   * With this off, `actionDelayMs` above is the whole delay story and the loop
+   * behaves exactly as it did before humanisation existed.
+   */
+  humanize: HumanizeSettings;
+  /**
+   * Frequency play. Kept separate from `humanize` on purpose: everything in
+   * there changes how an action arrives, and this is the only thing that
+   * changes which action it is. It deserves its own switch and its own blame.
+   */
+  mix: MixSettings;
+  /**
+   * Usernames the loop refuses to play against. If any of them is dealt into
+   * the hand, the run stops rather than acting — for avoiding a specific
+   * regular, a friend, or a known bot. Matched case-insensitively against the
+   * other seats only; hero's own seat is never a block, so blocking your own
+   * table name does nothing to you.
+   *
+   * This is the visible, user-managed half. There is a second, built-in half
+   * that lives in the main process and is deliberately not carried here — see
+   * electron/system/blocklist.ts.
+   */
+  blockedPlayers: string[];
+}
+
+export type DealOptionChoice = 'accept' | 'decline' | 'leave' | 'mixed';
+
+export type AutopilotStopKind =
+  | 'manual'
+  | 'stop-loss'
+  | 'stop-win'
+  | 'hand-limit'
+  | 'time-limit'
+  | 'low-confidence'
+  | 'unknown-card'
+  | 'bad-read'
+  | 'all-in'
+  | 'action-failed'
+  | 'blocked-player'
+  | 'error';
+
+export interface AutopilotStop {
+  kind: AutopilotStopKind;
+  message: string;
+  at: number;
+}
+
+export interface AutopilotState {
+  running: boolean;
+  startedAt: number | null;
+  handsPlayed: number;
+  actionsTaken: number;
+  startStackBB: number;
+  currentStackBB: number;
+  netBB: number;
+  /**
+   * Table currency per big blind, carried purely so the UI can show money.
+   *
+   * The engine works in big blinds and must — a chart threshold in dollars is a
+   * threshold that means something different at every stake. But nobody thinks
+   * about their own session in blinds, so the display converts back at the last
+   * possible moment. 0 when the blinds have not been read yet, which is the
+   * signal not to print a figure rather than to print a wrong one.
+   */
+  chipsPerBB: number;
+  lastAction: string;
+  stopReason: AutopilotStop | null;
+  /**
+   * Epoch ms until which the loop is deliberately sitting out, or null. A break
+   * is not a stop — nothing has gone wrong, and it resumes on its own.
+   */
+  pausedUntil: number | null;
+  breaksTaken: number;
+  /** How long it sat on the last decision, and why that long. */
+  lastThinkMs: number;
+  lastThinkKind: 'snap' | 'normal' | 'tank' | '';
+  /** Spots played as the alternative rather than the best line. */
+  mixedActions: number;
+  /** Folds handed to the clock instead of clicked. */
+  foldTimeouts: number;
+  /** Hands left of the wobble after a big pot went the wrong way. */
+  tiltHandsLeft: number;
+  /**
+   * The limits this session is actually running to, after shaping. Reported
+   * separately from the settings because they are deliberately not the same
+   * number, and a UI that showed the setting would be describing a session
+   * that is not the one running.
+   */
+  shapedMaxHands: number;
+  shapedMaxMinutes: number;
+  /**
+   * What the loop is currently waiting for, or '' when it is acting.
+   *
+   * Most passes end in an early return, and a running loop that shows nothing
+   * is indistinguishable from a broken one.
+   */
+  waitingOn: string;
+  /** Run-it-twice prompts answered this session. */
+  dealPromptsAnswered: number;
+  /**
+   * How the session is going, beyond the running total.
+   *
+   * `preflopFolds / preflopSpots` is the tightness number — how often it gives
+   * up before the flop — and it is the one figure that says at a glance whether
+   * the charts are being applied to the position the reader thinks they are.
+   * A bot folding 90% of its buttons is a bot whose seat is being misread.
+   */
+  preflopSpots: number;
+  preflopFolds: number;
+  /** Preflop spots where money went in voluntarily — calls and raises. */
+  preflopVpip: number;
+  /** Every action taken this session, counted by name. */
+  byAction: Record<string, number>;
+}
+
+export const DEFAULT_AUTOPILOT: AutopilotSettings = {
+  intervalMs: 900,
+  actionDelayMs: 700,
+  // Rejects decisions inside ~2 points of equity of being a coin flip, which is
+  // about one in twelve. Small because confidence now measures the margin
+  // rather than blending three constants — see the note in `decision.ts`.
+  minConfidence: 0.1,
+  stopLossBB: 100,
+  stopWinBB: 200,
+  maxHands: 200,
+  maxMinutes: 120,
+  allowAllIn: false,
+  dealOption: 'mixed',
+  humanize: { ...DEFAULT_HUMANIZE },
+  mix: { ...DEFAULT_MIX },
+  blockedPlayers: [],
+};
+
+// ── Engine ────────────────────────────────────────────────────────────────
+
+export type RiskStyle = 'conservative' | 'balanced' | 'aggressive';
+
+export interface AdvicePayload {
+  id: string;
+  at: number;
+  read: TableRead;
+  /** Structured decision from shared/poker/decision.ts, serialised. */
+  decision: SerialisedDecision;
+  /** Optional plain-English explanation, filled in on demand by the AI layer. */
+  explanation?: string;
+}
+
+/**
+ * The decision as it crosses IPC. Mirrors `Decision` from
+ * shared/poker/decision.ts minus the non-serialisable bits.
+ */
+export interface SerialisedDecision {
+  action: 'FOLD' | 'CHECK' | 'CALL' | 'BET' | 'RAISE' | 'ALL-IN';
+  sizeBB: number;
+  street: 'preflop' | 'flop' | 'turn' | 'river';
+  equity: number;
+  requiredEquity: number;
+  ev: number;
+  spr: number;
+  outs: number;
+  handLabel: string;
+  villainRangeLabel: string;
+  villainRangePercent: number;
+  confidence: number;
+  reasons: string[];
+  alternatives: Array<{ action: string; sizeBB: number; ev: number; note?: string }>;
+  exact: boolean;
+  ms: number;
+  heroCards: string[];
+  boardCards: string[];
+  potBB: number;
+  toCallBB: number;
+  stackBB: number;
+  /** The action expressed as the buttons the client actually offers. */
+  sizing: { instruction: string; preset: string | null; exactBB: number; drift: number };
+}
+
+/**
+ * One pass of the auto-run loop, kept whether or not it produced advice.
+ *
+ * A validation run is only worth anything if the failures are counted too — a
+ * loop that silently drops the reads it could not make looks flawless right up
+ * until you rely on it.
+ */
+export interface RunEntry {
+  at: number;
+  outcome: 'advice' | 'not-your-turn' | 'no-hand' | 'blocked' | 'error' | 'unchanged';
+  reason: string;
+  action?: string;
+  sizeBB?: number;
+  street?: string;
+  heroCards?: string[];
+  confidence?: number;
+  ms: number;
+}
+
+export interface RunStats {
+  total: number;
+  byOutcome: Record<string, number>;
+  advice: number;
+  /** Reads that produced advice, as a share of passes where it was hero's turn. */
+  successRate: number | null;
+  avgConfidence: number | null;
+  since: number | null;
+}
+
+export interface EngineStatus {
+  listening: boolean;
+  analysing: boolean;
+  /** A live CDP session to the table. The whole precondition for reading. */
+  connected: boolean;
+  handsThisSession: number;
+  lastAdviceAt: number | null;
+  overlayVisible: boolean;
+}
+
+/**
+ * A HUD window's own placement and appearance.
+ *
+ * The advice HUD predates this and keeps its flat `overlay*` fields; anything
+ * added since uses this shape, because two windows with identical needs should
+ * not have two spellings of the same six settings.
+ */
+export interface HudSettings {
+  enabled: boolean;
+  /** -1/-1 is "never placed" — not `< 0`, since monitors can sit at negatives. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  opacity: number;
+  /** Content zoom, independent of the box. */
+  scale: number;
+  /** Locked = click-through. Unlock to drag and resize. */
+  locked: boolean;
+  contentProtection: boolean;
+}
+
+export const DEFAULT_THOUGHT_HUD: HudSettings = {
+  enabled: false,
+  x: -1,
+  y: -1,
+  // Portrait, near enough 9:16, because this is meant to stand beside the
+  // table rather than sit on top of it — a wide box either covers the felt or
+  // shows two lines of a stream you are trying to watch scroll.
+  width: 380,
+  height: 676,
+  opacity: 0.92,
+  scale: 1,
+  locked: true,
+  contentProtection: false,
+};
+
+/**
+ * One line of the autopilot's reasoning, as it happens.
+ *
+ * The loop already knew all of this — it was going to the log file, one
+ * `logger.warn` at a time, where it is neither live nor readable while a hand
+ * is being played. Structured instead, so the second HUD can show what the bot
+ * is doing *while* it does it rather than after the fact.
+ */
+export interface AutopilotThought {
+  id: string;
+  at: number;
+  /**
+   * What kind of moment this was. Drives the colour and the icon, and lets the
+   * console be filtered down to just the decisions when it gets busy.
+   */
+  kind: 'read' | 'think' | 'decide' | 'act' | 'wait' | 'skip' | 'stop';
+  /** One line, always present, readable on its own. */
+  headline: string;
+  /** Supporting lines — the solver's reasons, the buttons it pressed. */
+  detail?: string[];
+  tone?: 'neutral' | 'good' | 'warn' | 'bad';
+
+  // The spot, when there is one to describe.
+  street?: string;
+  heroCards?: string[];
+  board?: string[];
+  action?: string;
+  sizeBB?: number;
+  potBB?: number;
+  toCallBB?: number;
+  equity?: number;
+  requiredEquity?: number;
+  confidence?: number;
+  /** How long it sat on this decision, and why that long. */
+  thinkMs?: number;
+  thinkKind?: string;
+  /** True when the alternative was played instead of the best line. */
+  mixed?: boolean;
+}
+
+export type PokerEvent =
+  | { type: 'status'; status: EngineStatus }
+  | { type: 'advice'; advice: AdvicePayload }
+  | { type: 'analysing' }
+  | { type: 'error'; message: string }
+  | { type: 'log'; at: number; level: 'info' | 'warn' | 'error'; line: string }
+  /** The autopilot acted, or stopped. Pushed rather than polled so a halt is immediate. */
+  | { type: 'autopilot'; state: AutopilotState }
+  /** A line of the autopilot's reasoning, for the thought console. */
+  | { type: 'thought'; thought: AutopilotThought };
+
+// ── Hand history ──────────────────────────────────────────────────────────
+
+export interface HandRecord {
+  id: string;
+  at: number;
+  street: string;
+  heroCards: string[];
+  boardCards: string[];
+  potBB: number;
+  action: string;
+  sizeBB: number;
+  equity: number;
+  ev: number;
+  confidence: number;
+  handLabel: string;
+  /** Set when the user tells the app what they actually did. */
+  followed?: boolean | null;
+}
+
+/**
+ * One autopilot run, from the moment it was started to the moment it stopped.
+ *
+ * The per-hand history answers "what did it do"; this answers "when did it run,
+ * and how did that go" — which is the question you actually have after leaving
+ * it unattended for six hours. Kept separate from the recorder's JSONL because
+ * that is a forensic log measured in megabytes, and a list of runs has to be
+ * cheap enough to render on a tab.
+ *
+ * `id` is the recorder's session id, so a row here points straight at the
+ * session folder holding the full trace of the same run.
+ */
+export interface RunRecord {
+  id: string;
+  startedAt: number;
+  /**
+   * Null while the run is still going — and also the marker for a run the app
+   * never got to close, which `runHistory` repairs on the next launch rather
+   * than leaving as a row that claims to be running forever.
+   */
+  endedAt: number | null;
+  hands: number;
+  actions: number;
+  startStackBB: number;
+  endStackBB: number;
+  netBB: number;
+  /** Table currency per big blind, so the UI can show money. 0 when unread. */
+  chipsPerBB: number;
+  breaksTaken: number;
+  mixedActions: number;
+  seats: number;
+  blinds: string;
+  /** How it ended: the stop kind and the message shown at the time. */
+  stopKind: string | null;
+  stopMessage: string | null;
+}
+
+// ── Strategy profiles ─────────────────────────────────────────────────────
+
+/**
+ * A named set of the numbers that decide how the engine plays.
+ *
+ * These were constants in `decision.ts`, reachable only by editing the source:
+ * three ternaries on the risk style, one of which ("aggressive") moved the
+ * value gate but did nothing at all to whether hero continues against a bet —
+ * which is the half most people mean by aggressive. A profile is those numbers
+ * pulled out where they can be seen, changed, saved and compared.
+ *
+ * Ranges are deliberately narrower than the maths allows. A `preflopGate` of 0
+ * plays every hand dealt and a `villainTightness` of 0 believes nothing anybody
+ * does; both are legal arithmetic and neither is poker, so the sliders stop
+ * short of them.
+ */
+export interface StrategyProfile {
+  id: string;
+  name: string;
+  /** Built-ins cannot be edited or deleted — copy one to start your own. */
+  builtIn?: boolean;
+  /** Opening range shift: negative opens wider, positive tighter. See openRange. */
+  openShift: number;
+  /** Equity a made hand needs before betting or raising for value. */
+  valueGate: number;
+  /** How much better than checking a bet must look, as a fraction of the pot. */
+  betMargin: number;
+  /** How hard a villain's range narrows when they bet. Lower = trust bets less. */
+  villainTightness: number;
+}
+
+/**
+ * The three built-ins, matching what the risk styles have always meant, so an
+ * install that never opens this panel plays exactly as it did.
+ *
+ * Aggressive is the one that changes: it now also loosens `villainTightness`,
+ * because playing back at aggression is what the word is supposed to mean and
+ * the old setting did not touch it.
+ */
+export const BUILT_IN_PROFILES: StrategyProfile[] = [
+  { id: 'tight', name: 'Tight', builtIn: true, openShift: 1, valueGate: 0.68, betMargin: 0.08, villainTightness: 1 },
+  { id: 'balanced', name: 'Balanced', builtIn: true, openShift: 0, valueGate: 0.61, betMargin: 0.03, villainTightness: 1 },
+  { id: 'aggressive', name: 'Aggressive', builtIn: true, openShift: -1, valueGate: 0.55, betMargin: 0, villainTightness: 0.8 },
+];
+
+/** Bounds every profile is clamped to, and what the sliders offer. */
+export const PROFILE_LIMITS = {
+  openShift: { min: -2, max: 2, step: 1 },
+  valueGate: { min: 0.45, max: 0.85, step: 0.01 },
+  betMargin: { min: 0, max: 0.15, step: 0.005 },
+  villainTightness: { min: 0.5, max: 1, step: 0.05 },
+} as const;
+
+// ── Licensing ─────────────────────────────────────────────────────────────
+
+/**
+ * What the UI is told about the licence. Never carries the key or the token —
+ * only the machine's short hwid for display, and enough to explain the state.
+ */
+export interface LicenseStatus {
+  licensed: boolean;
+  product: string;
+  reason: 'ok' | 'no_license' | 'expired_or_invalid';
+  /** First 16 chars of the machine hash, for display and support only. */
+  hwid: string;
+  plan: string | null;
+  expiresAt: string | null;
+  maxSeats: number | null;
+  activations: number | null;
+  /** Whether the server confirmed recently enough that a run may start. */
+  fresh: boolean;
+}
+
+export interface SessionStats {
+  hands: number;
+  byAction: Record<string, number>;
+  avgEquity: number;
+  avgEv: number;
+  avgConfidence: number;
+  followedRate: number | null;
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────
+
+export type AiProvider = 'anthropic' | 'openai' | 'none';
+
+export interface AppSettings {
+  /** Global accelerator that triggers a read+solve. */
+  analyseHotkey: string;
+  /** Toggles the HUD without leaving the game. */
+  overlayHotkey: string;
+  /** Re-reads continuously instead of waiting for the hotkey. */
+  autoWatch: boolean;
+  autoWatchIntervalMs: number;
+  style: RiskStyle;
+  seats: number;
+  /** Hero seat, used for preflop chart lookup. */
+  heroPosition: string;
+  simIterations: number;
+
+  overlayEnabled: boolean;
+  overlayOpacity: number;
+  overlayScale: number;
+  overlayX: number;
+  overlayY: number;
+  /** Hides the HUD from OBS and other capture software. */
+  overlayContentProtection: boolean;
+  /**
+   * The HUD's box, in screen pixels. Separate from `overlayScale`, which zooms
+   * the contents: one is "give me more room", the other is "make it bigger",
+   * and they used to be the same setting — where turning it up only added
+   * empty space around the same-sized text.
+   */
+  overlayWidth: number;
+  overlayHeight: number;
+  /**
+   * Locked means click-through, which is the normal state and also the reason
+   * the HUD could never be moved: the drags went to the poker client
+   * underneath. Unlock to drag and resize it, then lock it again.
+   */
+  overlayLocked: boolean;
+
+  /** The second HUD: what the autopilot is thinking, as it thinks it. */
+  thoughtHud: HudSettings;
+
+  /**
+   * Clicks the client's "Open" prompt so the hole cards are face up before a
+   * read. It takes no game action — no chips move and no opponent learns
+   * anything — so it defaults on, but it is still a real interaction with the
+   * table and gets its own switch.
+   */
+  autoOpenCards: boolean;
+  /** Only publish advice when the action bar says it is actually hero's turn. */
+  adviseOnlyOnTurn: boolean;
+
+  /** Your screen name at the table — how your seat is found in the DOM. */
+  tableUsername: string;
+  /** DevTools port for the app's own browser instance. */
+  browserPort: number;
+  /** Browser executable; blank means "find Chrome, Edge or Brave". */
+  browserPath: string;
+  /**
+   * Opened when the app launches the browser, and the site the reader attaches
+   * to — its hostname is what identifies the right tab.
+   */
+  tableUrl: string;
+  /**
+   * Pattern matching the origin that serves the poker client itself.
+   *
+   * The table is a cross-origin iframe from a white-label provider rather than
+   * the casino's own page, so this is what actually has to be found. Kept as a
+   * defaulted setting instead of a constant, but deliberately not exposed in
+   * the UI: the default is right for every EvenBet site, and a mistyped
+   * expression here breaks connection in a way that looks like the table is
+   * missing. Edit settings.json directly if a site ever needs it.
+   */
+  pokerOrigin: string;
+
+  /**
+   * Size villain ranges from what each player has actually been doing, rather
+   * than from the chart for their seat.
+   *
+   * The charts assume opponents who play correctly. At these stakes many do
+   * not, and the recorded book has had players entering 78 per cent of pots
+   * next to others entering 7 — modelling both with a button-opening range gets
+   * both wrong. Off restores the pure-chart behaviour, which is also the
+   * behaviour every recorded session before this setting existed was played
+   * under, so it is the setting to turn off when comparing against them.
+   */
+  useOpponentReads: boolean;
+
+  /** Unattended play. Never starts on its own. */
+  autopilot: AutopilotSettings;
+  /** Global accelerator that halts the loop instantly, from anywhere. */
+  panicHotkey: string;
+
+  aiProvider: AiProvider;
+  anthropicApiKey: string;
+  openaiApiKey: string;
+
+  /**
+   * Saved strategy profiles, and which one is live.
+   *
+   * `activeProfileId` falling back to the risk style is deliberate: an install
+   * that predates profiles, or one whose active profile was deleted, keeps
+   * playing to its style rather than reverting to something it never chose.
+   */
+  strategyProfiles: StrategyProfile[];
+  activeProfileId: string;
+
+  launchAtStartup: boolean;
+  responsibleUseAccepted: boolean;
+  onboardingComplete: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  analyseHotkey: 'Alt+Space',
+  overlayHotkey: 'Alt+H',
+  // On by default. The hotkey stays as the manual re-check, but an assistant
+  // that needs a keypress per decision is one you stop reaching for — and a
+  // DOM read costs milliseconds, so there is nothing to save by waiting.
+  autoWatch: true,
+  autoWatchIntervalMs: 1200,
+  style: 'balanced',
+  seats: 6,
+  heroPosition: 'BTN',
+  simIterations: 15000,
+
+  overlayEnabled: true,
+  overlayOpacity: 0.95,
+  overlayScale: 1,
+  overlayX: -1,
+  overlayY: -1,
+  overlayContentProtection: false,
+  overlayWidth: 400,
+  overlayHeight: 210,
+  overlayLocked: true,
+
+  thoughtHud: { ...DEFAULT_THOUGHT_HUD },
+
+  autoOpenCards: true,
+  adviseOnlyOnTurn: true,
+
+  tableUsername: '',
+  browserPort: 9333,
+  browserPath: '',
+  tableUrl: 'https://stake.us/casino/games/poker',
+  pokerOrigin: 'poker-server\\.com',
+  useOpponentReads: true,
+  autopilot: { ...DEFAULT_AUTOPILOT },
+  panicHotkey: 'Alt+X',
+
+  aiProvider: 'anthropic',
+  anthropicApiKey: '',
+  openaiApiKey: '',
+
+  // Empty: the built-ins are not copied in, so a later change to them reaches
+  // existing installs. Only profiles the user made are stored here.
+  strategyProfiles: [],
+  activeProfileId: 'balanced',
+
+  launchAtStartup: false,
+  responsibleUseAccepted: false,
+  onboardingComplete: false,
+};
+
+// ── Diagnostics ───────────────────────────────────────────────────────────
+
+// ── Session recording and opponent reads ──────────────────────────────────
+
+export interface SessionSummary {
+  id: string;
+  startedAt: number;
+  bytes: number;
+  events: number;
+  snapshots: number;
+}
+
+export interface OpponentView {
+  name: string;
+  hands: number;
+  vpipHands: number;
+  pfrHands: number;
+  foldedHands: number;
+  postflopAggHands: number;
+  sawFlopHands: number;
+  maxBetBB: number;
+  /** Hands where they turned their cards over. */
+  showdowns: number;
+  /** What they actually held, most recent last. The only ground truth here. */
+  shown: Array<{ at: number; cards: string[]; board: string[] }>;
+  firstSeen: number;
+  lastSeen: number;
+  /** 0..1, or null when the sample is too small to mean anything. */
+  vpip: number | null;
+  pfr: number | null;
+  confidence: 'none' | 'thin' | 'usable' | 'solid';
+  label: string | null;
+}
+
+/** The handful of things worth checking when a read is not happening. */
+export interface DiagnosticsReport {
+  /** A live CDP session to the table. */
+  browser: boolean;
+  /** Every rank and suit is in the card book. */
+  cardBook: boolean;
+  lastReadMs: number | null;
+  lastSolveMs: number | null;
+}
+
+export interface LogLine {
+  at: number;
+  level: 'info' | 'warn' | 'error';
+  line: string;
+}

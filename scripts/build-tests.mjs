@@ -1,0 +1,121 @@
+// Bundle the pure poker engine to plain ESM so `node --test` can import it.
+//
+// The engine source uses extensionless imports (what every bundler expects),
+// which Node's own TypeScript stripping will not resolve. esbuild is already
+// present as a Vite dependency, so one bundle step is cheaper than adding a
+// test-runner toolchain.
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+await build({
+  entryPoints: [path.join(root, 'shared', 'poker', 'index.ts')],
+  outfile: path.join(root, 'tests', '.build', 'poker.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] engine bundled to tests/.build/poker.mjs');
+
+// The card fingerprinter is the one part of the browser read path with real
+// logic in it, and getting the rank/suit split wrong would mean cards silently
+// resolving to the wrong thing. It has no Electron dependency, so it bundles
+// the same way.
+await build({
+  entryPoints: [path.join(root, 'shared', 'stake', 'cards.ts')],
+  outfile: path.join(root, 'tests', '.build', 'stake-cards.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] card fingerprinter bundled to tests/.build/stake-cards.mjs');
+
+// The action-bar label patterns. These are pure regexes with no DOM in them,
+// but they decide whether a call is priced or looks free, so they get pinned.
+await build({
+  entryPoints: [path.join(root, 'shared', 'stake', 'labels.ts')],
+  outfile: path.join(root, 'tests', '.build', 'stake-labels.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] action-bar labels bundled to tests/.build/stake-labels.mjs');
+
+// The hardening predicates: the refused-switch list and the DevTools-chord
+// matcher. Both are pure and away from Electron precisely so they can be pinned
+// — a false positive on either turns "annoying to crack" into "does not start".
+await build({
+  entryPoints: [path.join(root, 'shared', 'hardening.ts')],
+  outfile: path.join(root, 'tests', '.build', 'hardening.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] hardening predicates bundled to tests/.build/hardening.mjs');
+
+// The block-list matcher. Pure and free of Electron, and the one rule worth
+// pinning is that it never matches hero — so blocking the owner's own table
+// name cannot stop the owner's own run.
+await build({
+  entryPoints: [path.join(root, 'electron', 'system', 'blocklist.ts')],
+  outfile: path.join(root, 'tests', '.build', 'blocklist.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] block-list matcher bundled to tests/.build/blocklist.mjs');
+
+// The two page-side scripts. Their bodies need a browser to run, but building
+// the source string does not — and that string is where the injected patterns
+// either survive or silently do not.
+for (const name of ['extractor', 'actions']) {
+  await build({
+    entryPoints: [path.join(root, 'shared', 'stake', `${name}.ts`)],
+    outfile: path.join(root, 'tests', '.build', `stake-${name}.mjs`),
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    target: 'es2021',
+    logLevel: 'warning',
+  });
+}
+
+console.log('[tests] page-side scripts bundled to tests/.build/stake-{extractor,actions}.mjs');
+
+// The run history. Unlike everything above it is a main-process module and does
+// touch Electron — but only for `app.getPath('userData')`, so a four-line stub
+// is enough to get the part worth testing under test: which row a stop closes,
+// and what happens to a run the app never got to close.
+//
+// KRYPT_TEST_USERDATA points it at a scratch directory so a test run cannot
+// touch the real runs.json.
+await build({
+  entryPoints: [path.join(root, 'electron', 'system', 'runHistory.ts')],
+  outfile: path.join(root, 'tests', '.build', 'run-history.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'es2021',
+  logLevel: 'warning',
+  alias: { electron: path.join(root, 'tests', 'stubs', 'electron.mjs') },
+});
+
+console.log('[tests] run history bundled to tests/.build/run-history.mjs');

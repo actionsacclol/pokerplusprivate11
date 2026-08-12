@@ -1,0 +1,141 @@
+# Build the installers on a tag, and attach them to a draft release.
+#
+# One job per OS rather than a matrix on one runner: a Windows installer can only
+# be built on Windows and a .dmg only on macOS, so there is nothing to share
+# between them but the checkout.
+#
+# `fail-fast: false` because the two platforms fail for unrelated reasons and one
+# broken runner should not withhold a working installer for the other. What is
+# NOT here is `continue-on-error` — Krypt Scout shipped with it, and it rewrites a
+# failed job to success, so a run where every platform failed would publish an
+# empty release with a green tick and nothing to look at. `fail_on_unmatched_files`
+# below is the other half of that: a release step that finds no installers fails
+# loudly instead of quietly creating an empty draft.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # Manual runs build and upload artifacts without creating a release, which is
+  # how you check a change to this file without minting a version.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows
+          - os: macos-latest
+            artifact: macos
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 20 rather than latest: the test runner's glob support arrived in 22,
+          # and scripts/build-tests.mjs plus `node --test` need to behave the
+          # same here as they do locally.
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      # Both platforms need it: Windows for the NSIS installer icon, macOS for
+      # the .icns electron-builder derives from build/icon.png. Neither is
+      # committed, so a build without this step fails on a missing icon.
+      - name: Icons
+        run: |
+          npm run make-ico
+          npm run make-icons
+
+      - name: Build installers
+        # electron-builder reads the signing identity from these when they exist.
+        # Absent, the macOS bundle is ad-hoc signed by build/afterPack.cjs and
+        # Windows ships unsigned — SmartScreen will say unknown publisher, which
+        # is accepted and documented rather than fought with a packer.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: npm run dist -- --publish never
+
+      # Proof the hardening actually made it into the binary, on the machine that
+      # built it. The fuses are the one protection that cannot be checked by
+      # reading the source, and a silent regression here — a packager upgrade
+      # that stops injecting the asar hash, say — would otherwise ship.
+      - name: Verify fuses (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          out=$(npx @electron/fuses read --app "release/win-unpacked/Krypt Poker+.exe")
+          echo "$out"
+          echo "$out" | grep -q "RunAsNode is Disabled" || { echo "::error::RunAsNode is still enabled"; exit 1; }
+          echo "$out" | grep -q "OnlyLoadAppFromAsar is Enabled" || { echo "::error::OnlyLoadAppFromAsar is off"; exit 1; }
+          echo "$out" | grep -q "EnableEmbeddedAsarIntegrityValidation is Enabled" || { echo "::error::asar integrity is off"; exit 1; }
+
+      - name: Verify fuses (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          out=$(npx @electron/fuses read --app "release/mac-arm64/Krypt Poker+.app" || npx @electron/fuses read --app "release/mac/Krypt Poker+.app")
+          echo "$out"
+          echo "$out" | grep -q "RunAsNode is Disabled" || { echo "::error::RunAsNode is still enabled"; exit 1; }
+          echo "$out" | grep -q "OnlyLoadAppFromAsar is Enabled" || { echo "::error::OnlyLoadAppFromAsar is off"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            dist/**/*.exe
+            dist/**/*.dmg
+            dist/**/*.zip
+          # A release with no installers in it is a failed run, not a release.
+          fail_on_unmatched_files: true
+          body: |
+            Krypt Poker+ — autopilot for Stake poker.
+
+            **Windows**: `Krypt-Poker-Plus-Setup-<version>.exe`. SmartScreen will
+            say the publisher is unknown; the build is unsigned. More info →
+            Run anyway.
+
+            **macOS**: `.dmg` for Apple Silicon (`arm64`) or Intel (`x64`). The
+            app is ad-hoc signed, so Gatekeeper prompts on first open —
+            right-click → Open.
+
+            The autopilot needs a licence key from krypt.cc. Reading the table
+            and the advice HUD do not.
