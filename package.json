@@ -56,14 +56,6 @@
     "appId": "cc.krypt.poker.plus",
     "productName": "Krypt Poker+",
     "afterPack": "build/afterPack.cjs",
-    "electronFuses": {
-      "runAsNode": false,
-      "enableNodeOptionsEnvironmentVariable": false,
-      "enableNodeCliInspectArguments": false,
-      "enableEmbeddedAsarIntegrityValidation": true,
-      "onlyLoadAppFromAsar": true,
-      "enableCookieEncryption": true
-    },
     "files": [
       "dist/**",
       "dist-electron/**",
