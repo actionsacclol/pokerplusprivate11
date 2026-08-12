@@ -91,10 +91,12 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
-          # 2>&1 because `@electron/fuses read` prints its listing to stderr, so
-          # `out=$(...)` without it captures an empty string and every grep below
-          # fails even when the fuses are correctly set.
-          out=$(npx @electron/fuses read --app "release/win-unpacked/Krypt Poker+.exe" 2>&1)
+          # 2>&1: the listing goes to stderr. The sed strips ANSI colour codes —
+          # `@electron/fuses read` colourises "Disabled"/"Enabled", so the raw
+          # bytes have escape sequences spliced through them and a plain-text grep
+          # fails even though the rendered log reads "RunAsNode is Disabled".
+          esc=$(printf '\033')
+          out=$(npx @electron/fuses read --app "release/win-unpacked/Krypt Poker+.exe" 2>&1 | sed "s/${esc}\[[0-9;]*m//g")
           echo "$out"
           echo "$out" | grep -q "RunAsNode is Disabled" || { echo "::error::RunAsNode is still enabled"; exit 1; }
           echo "$out" | grep -q "OnlyLoadAppFromAsar is Enabled" || { echo "::error::OnlyLoadAppFromAsar is off"; exit 1; }
@@ -102,8 +104,10 @@ jobs:
       - name: Verify fuses (macOS)
         if: matrix.os == 'macos-latest'
         run: |
-          # 2>&1: the listing goes to stderr — see the Windows step above.
-          out=$(npx @electron/fuses read --app "release/mac-arm64/Krypt Poker+.app" 2>&1 || npx @electron/fuses read --app "release/mac/Krypt Poker+.app" 2>&1)
+          # stderr + ANSI strip — see the Windows step above. The brace group
+          # keeps the sed applied to whichever of the two paths exists.
+          esc=$(printf '\033')
+          out=$( { npx @electron/fuses read --app "release/mac-arm64/Krypt Poker+.app" 2>&1 || npx @electron/fuses read --app "release/mac/Krypt Poker+.app" 2>&1; } | sed "s/${esc}\[[0-9;]*m//g")
           echo "$out"
           echo "$out" | grep -q "RunAsNode is Disabled" || { echo "::error::RunAsNode is still enabled"; exit 1; }
           echo "$out" | grep -q "OnlyLoadAppFromAsar is Enabled" || { echo "::error::OnlyLoadAppFromAsar is off"; exit 1; }

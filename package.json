@@ -102,7 +102,10 @@
       "icon": "build/icon.png",
       "category": "public.app-category.utilities",
       "artifactName": "Krypt-Poker-Plus-${version}-${arch}.${ext}",
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
     },
     "win": {
       "target": [
