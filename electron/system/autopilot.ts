@@ -213,6 +213,27 @@ let lastDriftWarnBB = 0;
 /** Between-hands stack moves smaller than this are read noise, not a rebuy. */
 const REBUY_MIN_BB = 2;
 /**
+ * When the last hand ended, while its settle is still being held open. 0 when
+ * nothing is pending.
+ *
+ * The hold exists because the client pays the pot *after* the hand boundary:
+ * the table reads `no-hand` first, and the chips reach hero's stack a read or
+ * two later. Settling on the boundary booked the hand at its pre-award stack,
+ * and the award then landed between hands — where the rebuy detector filed a
+ * won pot as a deposit and subtracted it from the session net. One evening of
+ * that turned +385bb of wins into "rebuys" and a winning session into −179.
+ * So the hand stays open until the award has had time to land: the next hand
+ * starting, or the grace expiring, whichever comes first.
+ */
+let settlePendingAt = 0;
+/**
+ * Awards observed landing 0.8–2.0s after the boundary; twice that plus a poll
+ * interval. A real top-up takes the user longer than four seconds of UI, so
+ * the window rarely misfiles one — and a top-up inside it merely counts as a
+ * win, which is the old pre-guard behaviour, not a new failure.
+ */
+const SETTLE_GRACE_MS = 4000;
+/**
  * What the loop is currently waiting for.
  *
  * Most passes end in an early return — not our turn, cards not readable, this
@@ -294,6 +315,12 @@ function push(): void {
 }
 
 function halt(kind: AutopilotStop['kind'], message: string): void {
+  // A hand still held open for its pot award gets booked before the stop is
+  // written, or the session's last hand vanishes from the record entirely.
+  if (settlePendingAt > 0) {
+    settleHand(settingsRef().autopilot);
+    settlePendingAt = 0;
+  }
   stopReason = { kind, message, at: Date.now() };
   running = false;
   pausedUntil = 0;
@@ -431,6 +458,7 @@ export async function start(): Promise<StartResult> {
   handCommittedBB = 0;
   sumResultBB = 0;
   lastDriftWarnBB = 0;
+  settlePendingAt = 0;
   waitingOn = '';
   faceDownPasses = 0;
   noButtonPasses = 0;
@@ -585,10 +613,38 @@ async function tick(): Promise<void> {
       return;
     }
 
+    // ── Settle the last hand, once its money has stopped moving ───────────
+    //
+    // Deliberately ahead of the commitment tracking below: when the next hand
+    // is already live, the old hand's books have to close before this pass
+    // reads anything against the new hand's baselines. The trigger is either
+    // a new hand appearing (the award, if any, has been paid by then) or the
+    // grace expiring with the table still empty.
+    if (settlePendingAt > 0 && (table.turn !== 'no-hand' || Date.now() - settlePendingAt >= SETTLE_GRACE_MS)) {
+      settleHand(cfg);
+      settlePendingAt = 0;
+      // Settle first, clear after. The initiative flag used to be cleared
+      // before the settle, so every hand event ever recorded said hero was
+      // never the aggressor — which zeroed the c-bet and WWSF stats this log
+      // exists to measure.
+      heroRaisedPreflop = false;
+      preflopAggressor = 'none';
+      heroBetStreet = '';
+      heroThreeBetPreflop = false;
+      positionLock = null;
+      // A break only ever starts from an empty table. Resolving on the next
+      // hand's first pass still counts the hand toward the cadence, but a
+      // pause with cards already dealt would sit on a live decision until the
+      // clock folded it.
+      if (table.turn === 'no-hand') maybeTakeBreak(cfg);
+      else handsUntilBreak -= 1;
+      push();
+    }
+
     // The hand's cost so far, off the trusted stack. Taken every pass rather
     // than on hero's actions: an all-in shows up here as the stack hitting
     // zero whether or not the acting click was ours to see.
-    if (table.turn !== 'no-hand' && table.heroIndex >= 0) {
+    if (settlePendingAt === 0 && table.turn !== 'no-hand' && table.heroIndex >= 0) {
       handCommittedBB = Math.max(handCommittedBB, handStartStackBB - lastStackBB);
     }
 
@@ -806,21 +862,16 @@ async function tick(): Promise<void> {
     // ── Is there anything to do? ──────────────────────────────────────────
     if (table.turn !== 'ours') {
       waitingOn = heroCardsReadable(table) ? 'Waiting for your turn.' : 'Turning your cards over.';
-      // A hand ending is the only reliable place to count one.
+      // A hand ending is the only reliable place to count one. Counted here,
+      // but NOT settled here: the client pays the pot a read or two after the
+      // table first shows `no-hand`, so the books stay open under a grace
+      // window (resolved at the top of the pass) until the award has landed.
+      // Settling on this line booked winning hands at their pre-award stacks
+      // and handed the wins to the rebuy detector as "deposits".
       if (table.turn === 'no-hand' && actedSignature) {
         handsPlayed++;
         actedSignature = '';
-        // Settle first, clear after. The initiative flag used to be cleared on
-        // the line above this call, so every hand event ever recorded said
-        // hero was never the aggressor — which zeroed the c-bet and WWSF stats
-        // this log exists to measure.
-        settleHand(cfg);
-        heroRaisedPreflop = false;
-        preflopAggressor = 'none';
-        heroBetStreet = '';
-        heroThreeBetPreflop = false;
-        positionLock = null;
-        maybeTakeBreak(cfg);
+        settlePendingAt = Date.now();
         push();
       }
 
@@ -835,7 +886,9 @@ async function tick(): Promise<void> {
       // record instead of inside a result. A drop is booked the same way —
       // rare, and worth a loud line when it happens, because a decrease is the
       // one direction the stack guard believes without a second look.
-      if (table.turn === 'no-hand' && !actedSignature && table.heroIndex >= 0) {
+      // Never while a settle is held open — the whole point of the hold is
+      // that money arriving right after a hand is the hand's, not a deposit.
+      if (table.turn === 'no-hand' && !actedSignature && settlePendingAt === 0 && table.heroIndex >= 0) {
         const moved = lastStackBB - handStartStackBB;
         if (Math.abs(moved) > REBUY_MIN_BB) {
           recorder.write('rebuy', {

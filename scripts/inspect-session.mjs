@@ -74,6 +74,8 @@ let sumResultBB = 0;
 let rebuys = 0;
 let rebuyBB = 0;
 let accountingDriftEvents = 0;
+let lastHandAt = 0;
+const suspectRebuys = [];
 
 await eachLine(path.join(dir, 'session.jsonl'), (e) => {
   kinds[e.kind] = (kinds[e.kind] ?? 0) + 1;
@@ -84,10 +86,18 @@ await eachLine(path.join(dir, 'session.jsonl'), (e) => {
     hands++;
     if (Number.isFinite(e.resultBB)) sumResultBB += e.resultBB;
     if (Number.isFinite(e.heroCommittedBB)) handsWithCommitted++;
+    lastHandAt = e.at;
   }
   if (e.kind === 'rebuy') {
     rebuys++;
     rebuyBB += e.addedBB ?? 0;
+    // A positive "rebuy" seconds after a hand closed is this recorder's known
+    // failure signature: a pot award paid after the boundary, misfiled as a
+    // deposit and subtracted from the session net. The settle grace window
+    // exists to prevent it; one showing up means the window was too short.
+    if ((e.addedBB ?? 0) > 0 && lastHandAt > 0 && e.at - lastHandAt < 3000) {
+      suspectRebuys.push({ addedBB: e.addedBB, secsAfterHand: ((e.at - lastHandAt) / 1000).toFixed(1) });
+    }
   }
   if (e.kind === 'decision') {
     decisions++;
@@ -251,6 +261,20 @@ check(
 );
 
 check(accountingDriftEvents === 0, 'the two accounting paths agree hand by hand', accountingDriftEvents === 0 ? 'no drift events' : `${accountingDriftEvents} accounting-drift event(s) — totals from this session are not trustworthy`);
+
+check(
+  suspectRebuys.length === 0,
+  'no pot awards were misfiled as rebuys',
+  suspectRebuys.length === 0
+    ? rebuys > 0
+      ? 'every rebuy landed well clear of a hand boundary'
+      : 'no rebuys at all'
+    : `${suspectRebuys.length} "rebuy(s)" landed within 3s of a hand closing (${suspectRebuys
+        .map((r) => `+${r.addedBB}bb @ ${r.secsAfterHand}s`)
+        .join(', ')}) — those are almost certainly won pots subtracted from the net. The session total understates profit by about ${suspectRebuys
+        .reduce((n, r) => n + r.addedBB, 0)
+        .toFixed(1)}bb.`,
+);
 
 if (!live && stopEvent && Number.isFinite(stopEvent.netBB)) {
   const gap = Math.abs(sumResultBB - stopEvent.netBB);
