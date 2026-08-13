@@ -116,6 +116,10 @@ function toSpot(d, tuning, seed) {
       d.facingPreflopRaise ?? ((d.toCallBB ?? 0) > 1.05 && (d.board?.length ?? 0) === 0),
     facingThreeBet: Boolean(d.facingThreeBet),
     heroWasAggressor: d.heroWasAggressor,
+    // Recorded since the commitment gate shipped; older recordings replay the
+    // gate on the current call alone, which understates it on multi-action
+    // hands — stated rather than hidden, like the fields above.
+    committedBB: d.committedBB ?? 0,
     style: 'balanced',
     tuning,
     readConfidence: d.readConfidence ?? 1,

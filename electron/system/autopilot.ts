@@ -1071,6 +1071,10 @@ async function tick(): Promise<void> {
       villainCalledPreflop: spot.villainCalledPreflop,
       facingPreflopRaise: spot.facingPreflopRaise,
       readConfidence: round3(spot.readConfidence),
+      // What the hand had already cost when this decision was made. The
+      // commitment gate keys on it, so a replay without it replays a
+      // different gate.
+      committedBB: round2(spot.committedBB ?? 0),
       action: decision.action,
       sizeBB: decision.sizeBB,
       equity: round3(decision.equity),
@@ -2080,6 +2084,10 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
     heroWasAggressor: heroRaisedPreflop,
     heroBetPriorStreet:
       street === 'turn' ? heroBetStreet === 'flop' : street === 'river' ? heroBetStreet === 'turn' : false,
+    // What this hand has already cost, off the same tracker the session log
+    // records as heroCommittedBB. The commitment gate prices the hand's total,
+    // not the action's increment — the catastrophes were sequences.
+    committedBB: Math.max(0, handCommittedBB),
     style: settings.style,
     tuning: tuningFor(settings),
     readConfidence: 1,

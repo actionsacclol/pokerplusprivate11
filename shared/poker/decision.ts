@@ -35,7 +35,7 @@ import {
   spr as sprOf,
   tidyBet,
 } from './odds';
-import { rangePercent, unionRange, weightOf, type Range } from './ranges';
+import { parseRange, rangePercent, unionRange, weightOf, type Range } from './ranges';
 import { bettingRange, modelResponse, type ContinueModel } from './response';
 import { analyseStrength, type HandStrength } from './strength';
 import { analyseTexture, describeTexture, textureBetFraction } from './texture';
@@ -93,6 +93,16 @@ export interface Spot {
    * reason `heroWasAggressor` is.
    */
   heroBetPriorStreet?: boolean;
+  /**
+   * Big blinds hero has already put into this hand, across every street so
+   * far. The commitment gate keys on it: the historical catastrophes were
+   * multi-action sequences — bet, get raised, call; call a street, call
+   * another — where no single action looked like a stack-off but the sum was
+   * one. Each action alone slipped every per-action guard. Optional, and 0
+   * when absent, so assistant reads and existing tests price the single
+   * action in front of them exactly as before.
+   */
+  committedBB?: number;
   style: RiskStyle;
   /**
    * Explicit tuning, from the active strategy profile. Absent falls back to the
@@ -229,6 +239,77 @@ export function decide(spot: Spot): Decision {
     : decidePostflop(spot, street, strength, started);
 }
 
+// ── The commitment gate ───────────────────────────────────────────────────
+//
+// Six stack-offs were 89% of one dataset's losses; the five-user fleet showed
+// 63 hands past 40% commitment netting −3,483bb against a fleet total of
+// −142bb. Everything except the stack-offs wins. Every one of those hands got
+// there past the per-action guards, because no single call looked like the
+// stack-off it summed to — so this gate prices the *hand's* commitment, not
+// the action's, and it asks the question the pool answers plainly: money this
+// big from these players is a value hand, so what does hero beat?
+
+/** Committing more than this fraction of the hand's starting stack is a stack-off. */
+const COMMIT_TRIGGER_FRAC = 0.4;
+/**
+ * ...but never fuss over short-stack pots; the gate is for real money. The
+ * smallest recorded catastrophe committed 34.5bb — at 25bb and below, top
+ * pair going in is not a leak, it is the correct play for the stack, and a
+ * gate that reaches down there folds hands short stacks live on.
+ */
+const COMMIT_MIN_BB = 25;
+/**
+ * What this pool is holding when the money goes in preflop. Measured, not
+ * assumed: the pool 3-bets 3.5% of hands and half its showdowns after big
+ * pots are two-pair-plus. A preflop call that commits the stack is priced
+ * against this, not against the wide range that merely raised.
+ */
+const PREFLOP_COMMIT_RANGE = parseRange('AA,KK,QQ,JJ,AKs,AKo', 'preflop stack-off value');
+/** Hands that may let `commitSize` escalate a deep preflop raise into a jam. */
+const JAM_PREMIUM = parseRange('AA,KK,QQ,AKs,AKo', '4-bet-jam value');
+
+/**
+ * The equity a committing action must clear: the better of the incremental
+ * price and the price of the whole remaining stack.
+ *
+ * Two formulas because they answer different questions and each under-asks
+ * alone. Incremental pot odds ignore that at 40% committed the rest of the
+ * stack usually follows; the remaining-stack breakeven — invest `eff` more
+ * beyond this call, final pot `pot + 2·eff − toCall` — ignores that the pot
+ * already holds money hero no longer owns. The max of the two is the honest
+ * ask, plus a margin: a committing decision at exactly breakeven is a leak
+ * priced as a coin flip.
+ */
+function commitFloor(toCall: number, pot: number, eff: number): number {
+  const rest = Math.max(0, eff);
+  const breakeven = rest > 0 ? rest / Math.max(0.01, pot + 2 * rest - Math.min(toCall, rest)) : 0;
+  return Math.max(potOdds(toCall, pot) + 0.03, breakeven);
+}
+
+/**
+ * The made-hand classes that may stack off, by the depth of the stack being
+ * risked. Start-of-hand depth rather than the SPR at the decision, and
+ * deliberately: by the time the gate matters the pot is huge and the
+ * decision-point SPR is tiny, which would read every deep catastrophe as a
+ * short-stack commit. The money that was lost was lost DEEP — 373bb, 287bb,
+ * 241bb — and depth is the thing that decides what a call-down needs to beat.
+ */
+function commitBandOk(strength: HandStrength, startEff: number, villains: number, wetness: number): boolean {
+  // Two pair and better may always put a short or medium stack in.
+  if (strength.category >= 3) return true;
+  const topPairPlus = strength.category >= 2 || /^(Overpair|Top pair)/.test(strength.label);
+  if (startEff <= 40) return topPairPlus;
+  if (startEff <= 100) {
+    if (strength.category >= 2) return true;
+    // TPTK-class hands may still commit a mid stack heads-up on a dry board —
+    // multiway or on wet boards, top pair is a bluff-catcher, not a stack.
+    return villains === 1 && wetness < 0.55 && /^(Overpair|Top pair)/.test(strength.label);
+  }
+  // Deep: two-pair-plus heads-up, sets-plus multiway. A 100bb+ pot from this
+  // pool is two pair or better about half the time it shows down.
+  return villains === 1 ? strength.category >= 2 : strength.category >= 3;
+}
+
 // ── Preflop ───────────────────────────────────────────────────────────────
 
 function decidePreflop(spot: Spot, strength: HandStrength, started: number): Decision {
@@ -241,6 +322,10 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   const pot = spot.potBB;
   const toCall = spot.toCallBB;
   const required = potOdds(toCall, pot);
+  const committed = Math.max(0, spot.committedBB ?? 0);
+  const startEff = eff + committed;
+  const commitCall =
+    toCall > 0 && committed + toCall >= COMMIT_MIN_BB && committed + toCall >= COMMIT_TRIGGER_FRAC * Math.max(1, startEff);
 
   let action: ActionKind = 'FOLD';
   let sizeBB = 0;
@@ -301,7 +386,13 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     chartWeight = Math.max(fourBetW, callW);
     if (fourBetW >= gate) {
       action = 'RAISE';
-      sizeBB = tidyBet(commitSize(clampBet(toCall * 2.3, toCall * 2, eff), eff, pot + toCall * 4.6));
+      const target = clampBet(toCall * 2.3, toCall * 2, eff);
+      let size = commitSize(target, eff, pot + toCall * 4.6);
+      // `commitSize` turning a deep 4-bet into a jam is how AKo once went in
+      // for 95.5bb at 194bb deep. Escalation to all-in is for hands that want
+      // the call; anything else keeps the ordinary 4-bet size and a decision.
+      if (size >= eff && startEff > 40 && weightOf(JAM_PREMIUM, a, b) < gate) size = target;
+      sizeBB = tidyBet(size);
       reasons.push(`${strength.label} is a 4-bet against a 3-bet at this depth.`);
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'flatting keeps their bluffs in' });
     } else if (callW >= gate) {
@@ -323,7 +414,11 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     if (threeBetW >= gate) {
       action = 'RAISE';
       const target = clampBet(toCall * (ip ? 3 : 3.8), toCall * 2, eff);
-      sizeBB = tidyBet(commitSize(target, eff, pot + target * 2));
+      let size = commitSize(target, eff, pot + target * 2);
+      // Same escalation guard as the 4-bet: deep stacks only jam with the
+      // hands that are jamming for value.
+      if (size >= eff && startEff > 40 && weightOf(JAM_PREMIUM, a, b) < gate) size = target;
+      sizeBB = tidyBet(size);
       reasons.push(
         `${strength.label} 3-bets here${threeBetW < 0.9 ? ` (a ${(threeBetW * 100).toFixed(0)}% frequency hand — mix in a call sometimes)` : ''}.`,
       );
@@ -435,6 +530,33 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     reasons.push(`You are getting ${(required * 100).toFixed(0)}% — closing the action this cheaply is close, but this hand plays too badly out of position to defend profitably.`);
   }
 
+  // ── The commitment gate, preflop ──────────────────────────────────────────
+  //
+  // Half the historical catastrophe money went in on preflop CALLS — 98s
+  // calling 83bb, 77 calling 104bb — that no chart endorses and no per-action
+  // guard saw, because each call was priced against the wide range that
+  // raised. A call that commits the stack is not played against that range:
+  // the money says villain has the top of it, so the call is priced against
+  // the pool's measured stack-off range instead, and it has to clear the
+  // whole-stack price, not the increment's.
+  if (action === 'CALL' && commitCall) {
+    const floor = commitFloor(toCall, pot, eff);
+    const vsValue = handEquity(spot.hero, [], 1, {
+      iterations: Math.max(2000, Math.round((spot.simIterations ?? 6000) / 2)),
+      seed: spot.seed,
+      villainRanges: [PREFLOP_COMMIT_RANGE],
+      timeBudgetMs: 120,
+    });
+    if (vsValue.equity < floor) {
+      action = 'FOLD';
+      sizeBB = 0;
+      reasons.push(
+        `This call puts ${(committed + toCall).toFixed(0)}bb of a ${startEff.toFixed(0)}bb stack in. Money this big from this pool is ${PREFLOP_COMMIT_RANGE.label} — ` +
+          `${strength.label} wins ${(vsValue.equity * 100).toFixed(0)}% against that and needs ${(floor * 100).toFixed(0)}%. Folding, whatever the chart said about a smaller pot.`,
+      );
+    }
+  }
+
   let ev: number;
   if (action === 'CALL') {
     ev = evCall(eq.equity, pot, toCall);
@@ -500,6 +622,10 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
   const toCall = Math.max(0, spot.toCallBB);
   const eff = Math.max(0, spot.effectiveStackBB);
   const required = potOdds(toCall, pot);
+  const committed = Math.max(0, spot.committedBB ?? 0);
+  const startEff = eff + committed;
+  const commitCall =
+    toCall > 0 && committed + toCall >= COMMIT_MIN_BB && committed + toCall >= COMMIT_TRIGGER_FRAC * Math.max(1, startEff);
   // The pot handed in already contains villain's bet, so the bet has to be
   // measured against what was there before it — see `betToPotRatio`.
   const betToPot = betToPotRatio(toCall, pot);
@@ -548,10 +674,15 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
           board: spot.board,
           betToPot,
           streetsToCome: 5 - spot.board.length,
-          // A bet that puts a stack in on the turn or river is value nearly
-          // every time this pool makes it, whatever fraction of the pot the
-          // arithmetic says it was.
-          jam: street !== 'flop' && toCall >= eff * 0.9,
+          // A bet that puts a stack in is value nearly every time this pool
+          // makes it, whatever fraction of the pot the arithmetic says it was
+          // — and a bet that *commits* hero's stack is priced the same way.
+          // The flop used to be exempt outright, which priced deep flop jams
+          // against the wide arrival range; the exemption survives only for
+          // short stacks, where a flop jam genuinely is wide — overcards,
+          // draws, any pair — and honest-ranging it would fold the hands a
+          // short stack lives on.
+          jam: (toCall >= eff * 0.9 && (street !== 'flop' || startEff > 40)) || commitCall,
           // 1 is the full narrowing. Lower keeps the bettor's range wider, which
           // is the dial between "a bet means a hand" and "this pool bets a lot".
           tightness: tuningOf(spot).villainTightness,
@@ -655,7 +786,38 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const raisePlan = plan(raiseTo, pot, betToPotRatio(raiseTo - toCall, pot + raiseTo), raiseTo / pot);
     const evR = raisePlan.ev;
 
-    const canRaiseForValue = eq >= gate + 0.04 && strength.category >= 2;
+    const bandOk = commitBandOk(strength, startEff, villains, texture.wetness);
+    // Whether the CALL under consideration is a gated stack-off. `eq` is
+    // already priced against the jam-narrowed value range when it is — the
+    // `jam` flag above made sure of that — so the floor and the band are the
+    // only questions left. A hand outside its band may still continue when it
+    // beats even the value range with real room to spare: that is a cooler's
+    // price, not a leak's.
+    const commitFloorEq = commitCall ? commitFloor(toCall, pot, eff) : 0;
+    const commitBlocked = commitCall && (eq < commitFloorEq || (!bandOk && eq < commitFloorEq + 0.05));
+
+    // ── Facing a raise, at any size ───────────────────────────────────────
+    //
+    // A raise from this pool is value: PFR 13.7, c-bet 35%, and about half of
+    // its big-pot showdowns are two-pair-plus. The commitment gate only wakes
+    // at 40% of the stack, and the 54s hand that stacked off at 56% via a
+    // "small" raise showed the same mistake exists below it — so a raise over
+    // a bet asks for a real hand at every size, not only at stack size.
+    const facingRaiseHere = spot.villainAggression >= 2 && toCall >= 5;
+    const raiseBandOk =
+      startEff <= 25
+        ? strength.category >= 2 || /^(Overpair|Top pair)/.test(strength.label)
+        : villains === 1
+          ? strength.category >= 2
+          : strength.category >= 3;
+    const honestBlocked = facingRaiseHere && !raiseBandOk && !strongDraw;
+
+    const commitRaise = committed + raiseTo >= Math.max(COMMIT_MIN_BB, COMMIT_TRIGGER_FRAC * Math.max(1, startEff));
+    const canRaiseForValue =
+      eq >= gate + 0.04 &&
+      strength.category >= 2 &&
+      // A value raise that commits the stack has to actually want the call.
+      !(commitRaise && !bandOk && raisePlan.eqCalled < 0.45);
     // A raise that never gets a fold is not a semi-bluff, it is a value bet
     // made with a draw — the gate this replaced let 88 jam 70bb at 22% equity
     // while its own model said villain folds 2% of the time. All-in raises ask
@@ -665,7 +827,13 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       streetsToCome >= 1 &&
       spot.style !== 'conservative' &&
       evR > evC &&
-      raisePlan.foldEquity >= (raiseTo >= eff ? 0.35 : 0.25);
+      raisePlan.foldEquity >= (raiseTo >= eff ? 0.35 : 0.25) &&
+      // Deep stacks do not get semi-bluff-jammed into this pool, and no
+      // semi-bluff risks multiples of the pot on fold equity against players
+      // who call inelastically — Qh8h once jammed 115bb into a 42bb pot at
+      // 47%, the single biggest recorded loss.
+      !(startEff > 100 && raiseTo >= eff * 0.9) &&
+      !(commitRaise && raiseTo > pot * 1.5 && raisePlan.eqCalled < 0.5);
 
     if (eff <= 0.01) {
       action = 'CALL';
@@ -689,7 +857,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
         `Semi-bluff: ${strength.label} has ${strength.outs} outs, and the raise folds out ${(raisePlan.foldEquity * 100).toFixed(0)}% of their betting range.`,
       );
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC, note: 'the lower-variance line' });
-    } else if (evC > 0) {
+    } else if (evC > 0 && !commitBlocked && !honestBlocked) {
       action = 'CALL';
       sizeBB = toCall;
       ev = evC;
@@ -712,7 +880,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       // overbet: the money "behind" has mostly already gone in.
       const impliedRescue =
         strongDraw && streetsToCome >= 1 && spr >= 2.5 && betToPot <= 1.2 && evC > -Math.min(toCall * 0.35, 2);
-      if (impliedRescue && spot.style !== 'conservative') {
+      if (impliedRescue && spot.style !== 'conservative' && !commitBlocked && !honestBlocked) {
         action = 'CALL';
         sizeBB = toCall;
         ev = evC;
@@ -721,8 +889,21 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
         action = 'FOLD';
         sizeBB = 0;
         ev = 0;
-        reasons.push(`You need ${(required * 100).toFixed(0)}% to continue and have ${(eq * 100).toFixed(1)}% — calling loses ${Math.abs(evC).toFixed(2)}bb on average.`);
-        alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC });
+        if (commitBlocked) {
+          reasons.push(
+            `Calling puts ${(committed + toCall).toFixed(0)}bb of a ${startEff.toFixed(0)}bb stack in, so this prices as a stack-off against the hands that actually bet this big: ` +
+              `${(eq * 100).toFixed(1)}% equity against a ${(commitFloorEq * 100).toFixed(0)}% price${bandOk ? '' : `, and ${strength.label} is not a hand that stacks off at this depth`}. Folding.`,
+          );
+          if (evC > 0) alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC, note: 'the incremental price said call; the commitment said no' });
+        } else if (honestBlocked && evC > 0) {
+          reasons.push(
+            `They raised over a bet, and a raise from this pool is a value hand — ${strength.label} is a bluff-catcher against it, not a continue. Folding and keeping the ${eff.toFixed(0)}bb behind.`,
+          );
+          alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC, note: 'the model priced their raise like a bet; the pool does not bluff-raise' });
+        } else {
+          reasons.push(`You need ${(required * 100).toFixed(0)}% to continue and have ${(eq * 100).toFixed(1)}% — calling loses ${Math.abs(evC).toFixed(2)}bb on average.`);
+          alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC });
+        }
       }
     }
   } else {
