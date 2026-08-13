@@ -683,6 +683,11 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
           // draws, any pair — and honest-ranging it would fold the hands a
           // short stack lives on.
           jam: (toCall >= eff * 0.9 && (street !== 'flop' || startEff > 40)) || commitCall,
+          // A raise over a bet gets the raise treatment — tighter value,
+          // near-zero bluffs — so the equity on the HUD is the equity the
+          // decision actually uses. Short stacks are exempt for the same
+          // reason as flop jams: a 25bb check-raise is genuinely wide.
+          raise: spot.villainAggression >= 2 && startEff > 40,
           // 1 is the full narrowing. Lower keeps the bettor's range wider, which
           // is the dial between "a bet means a hand" and "this pool bets a lot".
           tightness: tuningOf(spot).villainTightness,
@@ -810,7 +815,13 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
         : villains === 1
           ? strength.category >= 2
           : strength.category >= 3;
-    const honestBlocked = facingRaiseHere && !raiseBandOk && !strongDraw;
+    // With the raise-narrowed range above, `eq` is already the honest number,
+    // so most one-pair continues die on price and this overlay is the
+    // backstop. The escape hatch is deliberate: a hand that clears the honest
+    // price by ten points against the VALUE range is not bluff-catching, it
+    // is beating value — folding it by class rule would be folding the best
+    // hand on principle.
+    const honestBlocked = facingRaiseHere && !raiseBandOk && !strongDraw && eq < required + 0.1;
 
     const commitRaise = committed + raiseTo >= Math.max(COMMIT_MIN_BB, COMMIT_TRIGGER_FRAC * Math.max(1, startEff));
     const canRaiseForValue =

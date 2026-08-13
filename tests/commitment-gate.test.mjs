@@ -178,25 +178,29 @@ test('a deep draw does not raise-jam multiples of the pot', () => {
 
 // ── The honest-raise overlay ──────────────────────────────────────────────
 
-test('a raise over a bet folds out one pair even below the commitment trigger', () => {
+test('a substantial raise folds out one pair even below the commitment trigger', () => {
   // 54s stacked off at 56% of stack through a raise the 40% trigger never
-  // saw. This pool raises value: one pair is a bluff-catcher against it at
-  // any size worth caring about.
+  // saw. This pool raises value, and a raise-sized turn raise is priced
+  // against that value — one pair is a bluff-catcher there whatever the
+  // model said about a first bet the same size. (A SMALL flop raise is
+  // different: the raise-narrowed range still holds draws and worse pairs,
+  // and top pair may peel one at a price — that call goes through the
+  // honest-equity escape hatch, on numbers, not by rule.)
   const d = decide(
     spot({
       hero: c('Th 9c'),
-      board: c('9s 6d 2c'),
-      potBB: 26,
-      toCallBB: 12,
-      effectiveStackBB: 130,
-      heroStackBB: 130,
-      committedBB: 8,
+      board: c('9s 6d 2c Kh'),
+      potBB: 64,
+      toCallBB: 22,
+      effectiveStackBB: 120,
+      heroStackBB: 120,
+      committedBB: 10,
       villainPosition: 'BB',
       villainCalledPreflop: true,
       villainAggression: 2,
     }),
   );
-  assert.equal(d.action, 'FOLD', `Top pair weak kicker facing a check-raise must fold (got ${d.action}: ${d.reasons.join(' | ')})`);
+  assert.equal(d.action, 'FOLD', `Top pair weak kicker facing a real turn raise must fold (got ${d.action}: ${d.reasons.join(' | ')})`);
 });
 
 test('the overlay leaves a strong draw its price', () => {

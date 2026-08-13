@@ -99,6 +99,17 @@ export interface BettingRangeInput {
    */
   jam?: boolean;
   /**
+   * The bet is a RAISE over someone's bet, not a first bet. A raise of `s`
+   * pot is not a bet of `s` pot: the raiser saw aggression and put in more
+   * anyway, which is a tighter statement at every size — and this pool
+   * bluff-raises about as often as it bluff-jams, which is close to never.
+   * Without this flag a check-raise was priced like a bet, hero's equity read
+   * 77% against a range a third full of bluffs, and the engine then had to
+   * fold by rule against numbers that said call — the fold was right and the
+   * numbers were nonsense, which is worse than being wrong quietly.
+   */
+  raise?: boolean;
+  /**
    * How hard to narrow, 0..1. 1 is the full model; lower widens the range the
    * bettor is assumed to hold, which is what stops hero folding every marginal
    * spot against a pool that bets more than the model expects. Defaults to 1,
@@ -143,7 +154,11 @@ export function bettingRange(input: BettingRangeInput): ExpandedRange | null {
   scored.sort((a, b) => b.score - a.score);
 
   const total = expanded.totalWeight;
-  const valueTarget = total * Math.min(0.95, valueFraction(betToPot, streetsToCome) / tightness);
+  // A raise concentrates the value range: raising `s` reads like betting
+  // roughly 1.7·s. Applied as a factor rather than remapping the size so the
+  // bluff ratio below still keys on the actual price hero is being asked.
+  const raiseSqueeze = input.raise ? 0.6 : 1;
+  const valueTarget = total * Math.min(0.95, (valueFraction(betToPot, streetsToCome) * raiseSqueeze) / tightness);
   // The classic indifference ratio: against a bet of `s` times the pot, a
   // balanced bettor shows up with s/(1+2s) bluffs, which is half as many
   // bluffs as value hands at pot size.
@@ -157,7 +172,7 @@ export function bettingRange(input: BettingRangeInput): ExpandedRange | null {
   // phantom bluffs; the discount takes most of them out of the model.
   const s = Math.max(0.05, betToPot);
   const sizeDiscount = betToPot >= 1.5 ? 0.25 : betToPot >= 0.75 ? 0.45 : 1;
-  const bluffDiscount = input.jam ? Math.min(sizeDiscount, 0.3) : sizeDiscount;
+  const bluffDiscount = input.jam || input.raise ? Math.min(sizeDiscount, 0.3) : sizeDiscount;
   const bluffTarget = valueTarget * (s / (1 + s)) * bluffDiscount;
 
   const combos: Combo[] = [];
