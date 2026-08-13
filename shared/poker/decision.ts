@@ -326,6 +326,16 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   const startEff = eff + committed;
   const commitCall =
     toCall > 0 && committed + toCall >= COMMIT_MIN_BB && committed + toCall >= COMMIT_TRIGGER_FRAC * Math.max(1, startEff);
+  /**
+   * What hero already has in front preflop — the posted blind, a limp, or the
+   * raise now being 3-bet over. Falls back to the seat's blind when the
+   * tracker is absent (assistant reads), because the alternative is sizing
+   * re-raises off `toCall`, which is hero's *increment*: from the BB a 2.5bb
+   * open costs 1.5bb to call, and a "3-bet" keyed on that came out at 6bb
+   * into a raised, called pot — the min-click-looking raise that then makes
+   * every later street play wrong.
+   */
+  const inFront = Math.max(committed, spot.position === 'BB' ? 1 : spot.position === 'SB' ? 0.5 : 0);
 
   let action: ActionKind = 'FOLD';
   let sizeBB = 0;
@@ -386,7 +396,11 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     chartWeight = Math.max(fourBetW, callW);
     if (fourBetW >= gate) {
       action = 'RAISE';
-      const target = clampBet(toCall * 2.3, toCall * 2, eff);
+      // 2.3x the 3-bet's SIZE, not 2.3x hero's increment — hero's open is
+      // already in front, so `toCall` understates the 3-bet by exactly that
+      // much and the old 4-bet arrived visibly small.
+      const threeBetTo = toCall + inFront;
+      const target = clampBet(threeBetTo * 2.3, toCall * 2, eff);
       let size = commitSize(target, eff, pot + toCall * 4.6);
       // `commitSize` turning a deep 4-bet into a jam is how AKo once went in
       // for 95.5bb at 194bb deep. Escalation to all-in is for hands that want
@@ -413,7 +427,14 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
 
     if (threeBetW >= gate) {
       action = 'RAISE';
-      const target = clampBet(toCall * (ip ? 3 : 3.8), toCall * 2, eff);
+      // Sized off the OPEN, with a unit added per caller — the two things the
+      // `toCall`-keyed formula ignored. A 3-bet exists to charge the opener
+      // and deny the callers their price; 2.4x from the blinds does neither,
+      // and whatever hand makes it (value or bluff) then plays a bloated
+      // multiway pot it built itself.
+      const openTo = toCall + inFront;
+      const callers = Math.max(0, Math.min(3, Math.round((pot - 1.5 - openTo) / Math.max(1, openTo))));
+      const target = clampBet(openTo * (ip ? 3 : 4) + callers * openTo, toCall * 2, eff);
       let size = commitSize(target, eff, pot + target * 2);
       // Same escalation guard as the 4-bet: deep stacks only jam with the
       // hands that are jamming for value.

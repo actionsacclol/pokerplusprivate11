@@ -221,6 +221,53 @@ test('the overlay leaves a strong draw its price', () => {
   assert.notEqual(d.action, 'FOLD', `The nut flush draw getting 4:1 must not be overlay-folded (got ${d.action}: ${d.reasons.join(' | ')})`);
 });
 
+// ── Re-raise sizing keys on the raise, not hero's increment ───────────────
+
+test('a BB 3-bet is sized off the open plus the caller, not the 1.5bb increment', () => {
+  // The recorded hand: QQ in the BB, 2.5bb open, one caller. The engine
+  // 3-bet to 6bb — toCall (1.5bb after the posted blind) times 3.8 — a
+  // min-click-looking raise into a multiway pot. Off the open, out of
+  // position, with a caller, this is 4x+ the open.
+  const d = decide(
+    spot({
+      hero: c('Qh Qs'),
+      position: 'BB',
+      potBB: 6,
+      toCallBB: 1.5,
+      effectiveStackBB: 95,
+      heroStackBB: 95,
+      committedBB: 1,
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      villainAggression: 1,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.equal(d.action, 'RAISE', `QQ must 3-bet (got ${d.action}: ${d.reasons.join(' | ')})`);
+  assert.ok(d.sizeBB >= 10, `The 3-bet must charge the open and the caller — expected 10bb+, got ${d.sizeBB}bb`);
+});
+
+test('a 4-bet is sized off the 3-bet, not the increment over the open', () => {
+  const d = decide(
+    spot({
+      hero: c('Ah Kh'),
+      position: 'CO',
+      potBB: 13,
+      toCallBB: 6.5,
+      effectiveStackBB: 97.5,
+      heroStackBB: 97.5,
+      committedBB: 2.5,
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      villainAggression: 2,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+    }),
+  );
+  assert.equal(d.action, 'RAISE', `AKs must 4-bet (got ${d.action}: ${d.reasons.join(' | ')})`);
+  assert.ok(d.sizeBB >= 18 && d.sizeBB < 97.5, `The 4-bet should be ~2.3x the 9bb 3-bet, not 2.3x the increment — got ${d.sizeBB}bb`);
+});
+
 // ── The gate prices coolers as coolers ────────────────────────────────────
 
 test('two pair heads-up still goes in deep', () => {
