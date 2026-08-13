@@ -502,7 +502,7 @@ export function Autopilot() {
         <div className="mt-3">
           <Switch
             label="Allow all-ins"
-            description="Off by default: an all-in has no undo. With it on, the shove is clicked when the client offers an all-in preset and typed into the amount box when it does not — and the size is never jittered, so it goes in whole. Left off, the loop stops and hands the spot to you."
+            description="Off by default: an all-in has no undo. This covers calling for your whole stack as well as shoving — a call priced at everything behind is a stack-off whatever the button says. With it on, the shove is clicked when the client offers an all-in preset and typed into the amount box when it does not — and the size is never jittered, so it goes in whole. Left off, the loop stops and hands the spot to you."
             checked={cfg.allowAllIn}
             onChange={(v) => patch({ allowAllIn: v })}
           />

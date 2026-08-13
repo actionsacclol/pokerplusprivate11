@@ -1174,10 +1174,29 @@ async function tick(): Promise<void> {
       sizing = describeSizing(action, 0, spot.potBB, decision.street, spot.effectiveStackBB, onScreen ?? undefined);
     }
 
+    // Calling for everything behind is an all-in, whatever the button says.
+    //
+    // The gate below used to read `action === 'ALL-IN'` alone, so it only ever
+    // caught the shove hero initiates. A call whose price is the whole stack
+    // walked straight through it — and that is where the money actually went:
+    // across the recorded sessions, preflop commitments of 20bb or more split
+    // 287bb through CALL against 158bb through RAISE, including 104bb called
+    // off with pocket sevens on an 87bb stack with this switch turned off. Six
+    // such hands accounted for 89% of the net loss over a thousand hands.
+    //
+    // "Allow all-ins" is documented as "Left off, the loop stops and hands the
+    // spot to you", and a call for the stack is exactly the spot that promise
+    // is about — it has no more undo than a shove does.
+    //
+    // The test is the same 98%-of-stack one the click path already uses to
+    // decide that a call must be pressed as All-In, so the two halves cannot
+    // drift apart: if it is a shove to the clicker, it is a shove to the gate.
+    const callIsAllIn = action === 'CALL' && table.toCallBB >= hero.stackBB * 0.98;
+
     // An all-in has no undo and, postflop, no button on this client — the
     // engine's own sizing mapper says to use the slider. Not something to
     // resolve by guessing, so it stops unless explicitly allowed.
-    if (action === 'ALL-IN' && !cfg.allowAllIn) {
+    if ((action === 'ALL-IN' || callIsAllIn) && !cfg.allowAllIn) {
       // Say where the switch is. "Allow all-ins" is only useful advice if you
       // already know which of several pages it lives on.
       const canClick = oneClickShove
@@ -1189,8 +1208,12 @@ async function tick(): Promise<void> {
             : 'No sizing presets are on screen, so it would have to be typed into the amount box.';
       halt(
         'all-in',
-        `The solver wants to get it all in (${(oneClickShove ? sizing.exactBB : mix.sizeBB).toFixed(1)}bb). ${canClick} ` +
-          'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.',
+        callIsAllIn
+          ? `The solver wants to call ${table.toCallBB.toFixed(1)}bb, which is everything behind (${hero.stackBB.toFixed(1)}bb). ` +
+              'That is a stack-off however the button is labelled, so it stops here. ' +
+              'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.'
+          : `The solver wants to get it all in (${(oneClickShove ? sizing.exactBB : mix.sizeBB).toFixed(1)}bb). ${canClick} ` +
+              'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.',
       );
       return;
     }
@@ -1267,9 +1290,11 @@ async function tick(): Promise<void> {
       allInIsOneClick: oneClickShove,
       dryRun: false,
       // The price is at or past everything behind, so calling *is* the shove
-      // and the client may only be offering it under that name. Decided here
-      // because the click script cannot see a stack.
-      callIsAllIn: action === 'CALL' && table.toCallBB >= hero.stackBB * 0.98,
+      // and the client may only be offering it under that name. Decided above,
+      // as one value, because the same fact also decides whether `allowAllIn`
+      // lets this hand be played at all — two copies of the threshold would be
+      // two things to keep in step.
+      callIsAllIn,
       human: actionHumanize(cfg.humanize, rng),
     };
 
