@@ -94,7 +94,10 @@ jobs:
             echo "::notice::Manual run — building $tag whether or not it is already released."
           elif gh release view "$tag" >/dev/null 2>&1; then
             echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::$tag is already released — nothing to do. Bump the version in package.json to cut a new one, or run this workflow manually to rebuild it."
+            # A warning, not a notice. "I pushed and no installers appeared" has
+            # already cost a debugging session; the yellow annotation makes the
+            # run itself say why it built nothing.
+            echo "::warning::$tag is already released, so this push builds nothing. Bump the version in package.json to cut a new release, or run this workflow manually to rebuild $tag."
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Releasing $tag."

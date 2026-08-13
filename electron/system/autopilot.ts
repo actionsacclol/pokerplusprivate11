@@ -186,6 +186,33 @@ let shapedMaxMinutes = 0;
 /** Table currency per big blind, so the UI can show money as well as blinds. */
 let chipsPerBB = 0;
 /**
+ * The table and stake the session started on. A session is a measurement of
+ * one table at one stake; when either changes, the run ends rather than
+ * letting two tables' numbers share a file.
+ */
+let sessionTableId = '';
+let sessionChipsPerBB = 0;
+/**
+ * The most this hand has cost so far — the high-water mark of the trusted
+ * stack's fall from the hand's starting stack. Recorded on the boundary as
+ * `heroCommittedBB`: per-hand results say what a hand *ended* costing, and a
+ * hand that committed 84% of the stack before getting there looks identical to
+ * one that never put in more than the blind. The stack-off audit lives on this
+ * field.
+ */
+let handCommittedBB = 0;
+/**
+ * The two accounting paths, kept honest against each other. `sumResultBB`
+ * telescopes per-hand results; `lastStackBB - startStackBB` is the stack's own
+ * story. They are the same number by construction, so any daylight between
+ * them is a broken accounting path — the failure that has produced 40x
+ * disagreements before — and it gets said out loud the moment it appears.
+ */
+let sumResultBB = 0;
+let lastDriftWarnBB = 0;
+/** Between-hands stack moves smaller than this are read noise, not a rebuy. */
+const REBUY_MIN_BB = 2;
+/**
  * What the loop is currently waiting for.
  *
  * Most passes end in an early return — not our turn, cards not readable, this
@@ -399,6 +426,11 @@ export async function start(): Promise<StartResult> {
   tiltHandsLeft = 0;
   handStartStackBB = table.heroStackBB;
   chipsPerBB = table.chipsPerBB;
+  sessionTableId = table.tableId ?? '';
+  sessionChipsPerBB = table.chipsPerBB;
+  handCommittedBB = 0;
+  sumResultBB = 0;
+  lastDriftWarnBB = 0;
   waitingOn = '';
   faceDownPasses = 0;
   noButtonPasses = 0;
@@ -454,6 +486,10 @@ export async function start(): Promise<StartResult> {
     hero: settings.tableUsername,
     style: settings.style,
     tuning: tuningFor(settings),
+    // On the record for every session: reads-on and reads-off runs are
+    // different strategies, and nothing downstream can tell them apart later
+    // unless it is written down here.
+    useOpponentReads: settings.useOpponentReads,
     limits: {
       maxHands: shapedMaxHands,
       maxMinutes: shapedMaxMinutes,
@@ -527,6 +563,34 @@ async function tick(): Promise<void> {
     // Re-read every pass: moving to a different stake mid-session would
     // otherwise keep converting the money at the old table's blinds.
     if (table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
+
+    // ── Still the same table? ─────────────────────────────────────────────
+    //
+    // A table or stake change mid-session used to be absorbed silently — the
+    // conversion above just started using the new blinds — and one such switch
+    // made 33 of 150 hands unusable: every stack and pot "in BB" changed
+    // meaning partway through the file, and nothing marked the seam. A session
+    // is a measurement of one table at one stake, so the run ends the moment
+    // that stops being true. Starting again on the new table costs one click
+    // and buys a clean recording.
+    if (sessionTableId && table.tableId && table.tableId !== sessionTableId) {
+      halt('table-change', `The table changed mid-session — stopping so the recording stays one table's story. Start again to keep playing.`);
+      return;
+    }
+    if (sessionChipsPerBB > 0 && table.chipsPerBB > 0 && Math.abs(table.chipsPerBB - sessionChipsPerBB) > sessionChipsPerBB * 0.005) {
+      halt(
+        'table-change',
+        `The stake changed mid-session (${sessionChipsPerBB} → ${table.chipsPerBB} chips per BB) — stopping so every BB in the recording means the same thing.`,
+      );
+      return;
+    }
+
+    // The hand's cost so far, off the trusted stack. Taken every pass rather
+    // than on hero's actions: an all-in shows up here as the stack hitting
+    // zero whether or not the acting click was ours to see.
+    if (table.turn !== 'no-hand' && table.heroIndex >= 0) {
+      handCommittedBB = Math.max(handCommittedBB, handStartStackBB - lastStackBB);
+    }
 
     // ── Blocked players ────────────────────────────────────────────────────
     //
@@ -758,6 +822,39 @@ async function tick(): Promise<void> {
         positionLock = null;
         maybeTakeBreak(cfg);
         push();
+      }
+
+      // ── Money that moved outside a hand ────────────────────────────────
+      //
+      // A top-up between hands lands on the stack with no pot to explain it,
+      // and unbooked it poisons two numbers at once: the next hand's result
+      // (its baseline is stale by the top-up) and the session net (a rebuy
+      // counted as winnings) — 383 old hands were unusable for exactly this.
+      // So it is booked as its own event, and both baselines move with it:
+      // hand results and netBB keep meaning "poker", and the rebuy is on the
+      // record instead of inside a result. A drop is booked the same way —
+      // rare, and worth a loud line when it happens, because a decrease is the
+      // one direction the stack guard believes without a second look.
+      if (table.turn === 'no-hand' && !actedSignature && table.heroIndex >= 0) {
+        const moved = lastStackBB - handStartStackBB;
+        if (Math.abs(moved) > REBUY_MIN_BB) {
+          recorder.write('rebuy', {
+            addedBB: round2(moved),
+            fromBB: round2(handStartStackBB),
+            toBB: round2(lastStackBB),
+            note:
+              moved > 0
+                ? 'top-up between hands'
+                : 'stack fell between hands with no pot to lose — a rejoin at a smaller stack, or a misread that persisted',
+          });
+          logger.warn(
+            `[autopilot] stack moved ${moved > 0 ? '+' : ''}${moved.toFixed(1)}bb between hands — ` +
+              'booked as a rebuy/adjustment, not a result',
+          );
+          startStackBB += moved;
+          handStartStackBB = lastStackBB;
+          push();
+        }
       }
 
       // Nothing to decide, so this is where a cursor exists. Not during a
@@ -1711,13 +1808,41 @@ function settleHand(cfg: AppSettings['autopilot']): void {
     recorder.write('observation', { what: 'showdown', name: sd.name, cards: sd.cards, board: sd.board });
   }
 
+  const resultBB = round2(lastStackBB - handStartStackBB);
   recorder.write('hand', {
     n: handsPlayed,
-    resultBB: round2(lastStackBB - handStartStackBB),
+    resultBB,
     stackBB: round2(lastStackBB),
     netBB: round2(lastStackBB - startStackBB),
     heroWasAggressor: heroRaisedPreflop,
+    // What the hand cost at its deepest, not what it ended costing. A hand
+    // that committed 84% of the stack and got there is indistinguishable from
+    // a limp-fold in `resultBB` when it wins; the stack-off audit needs the
+    // commitment itself.
+    heroCommittedBB: round2(Math.max(0, handCommittedBB)),
   });
+  handCommittedBB = 0;
+
+  // The tripwire between the two accounting paths. They are equal by
+  // construction — per-hand results telescope to the stack's own net, with
+  // rebuys moving both baselines together — so anything past float noise
+  // means an accounting path broke, and the disagreement is worth exactly one
+  // loud line per new bb of drift rather than one per hand.
+  sumResultBB += resultBB;
+  const driftBB = round2(sumResultBB - (lastStackBB - startStackBB));
+  if (Math.abs(driftBB - lastDriftWarnBB) > 1) {
+    recorder.write('observation', {
+      what: 'accounting-drift',
+      driftBB,
+      sumResultBB: round2(sumResultBB),
+      netBB: round2(lastStackBB - startStackBB),
+    });
+    logger.warn(
+      `[autopilot] accounting drift: per-hand results sum to ${sumResultBB.toFixed(1)}bb but the stack says ` +
+        `${(lastStackBB - startStackBB).toFixed(1)}bb — one of the two paths is wrong, do not trust this session's totals`,
+    );
+    lastDriftWarnBB = driftBB;
+  }
   if (cfg.humanize.enabled && cfg.humanize.tiltHands > 0 && cfg.humanize.tiltThresholdBB > 0 && lost >= cfg.humanize.tiltThresholdBB) {
     tiltHandsLeft = Math.round(cfg.humanize.tiltHands);
     logger.warn(

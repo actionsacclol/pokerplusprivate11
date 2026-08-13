@@ -67,18 +67,34 @@ let hands = 0;
 let showdowns = 0;
 let started = null;
 let ended = null;
+let stopEvent = null;
 const oppSamples = [];
+let handsWithCommitted = 0;
+let sumResultBB = 0;
+let rebuys = 0;
+let rebuyBB = 0;
+let accountingDriftEvents = 0;
 
 await eachLine(path.join(dir, 'session.jsonl'), (e) => {
   kinds[e.kind] = (kinds[e.kind] ?? 0) + 1;
   if (e.kind === 'session-start') started = e;
   if (e.kind === 'session-end') ended = e;
-  if (e.kind === 'hand') hands++;
+  if (e.kind === 'stop') stopEvent = e;
+  if (e.kind === 'hand') {
+    hands++;
+    if (Number.isFinite(e.resultBB)) sumResultBB += e.resultBB;
+    if (Number.isFinite(e.heroCommittedBB)) handsWithCommitted++;
+  }
+  if (e.kind === 'rebuy') {
+    rebuys++;
+    rebuyBB += e.addedBB ?? 0;
+  }
   if (e.kind === 'decision') {
     decisions++;
     if (Array.isArray(e.opponents)) oppSamples.push(...e.opponents);
   }
   if (e.kind === 'observation' && e.what === 'showdown') showdowns++;
+  if (e.kind === 'observation' && e.what === 'accounting-drift') accountingDriftEvents++;
 });
 
 console.log('\nEvents');
@@ -196,6 +212,53 @@ if (live) {
       ? `reason: ${ended.reason ?? 'n/a'}`
       : `no session-end and nothing written for ${(sinceLast / 60).toFixed(0)} min — the process died. ` +
         'The recording is intact; only the closing summary is missing.',
+  );
+}
+
+// ── Accounting & policy (the R-1 gates) ───────────────────────────────────
+//
+// These four are the preconditions the Tier-2 roadmap puts in front of every
+// measured hand. A session failing any of them is not evidence about the
+// strategy — it is evidence about the capture, and the fix is in the app, not
+// at the table.
+console.log('\nAccounting & policy');
+console.log(`  hands with heroCommittedBB   ${handsWithCommitted}/${hands}`);
+console.log(`  rebuys booked                ${rebuys}${rebuys ? ` (${rebuyBB.toFixed(1)}bb total, excluded from results)` : ''}`);
+if (started) {
+  console.log(`  opponent reads               ${started.useOpponentReads === undefined ? 'not recorded' : started.useOpponentReads}`);
+}
+
+check(
+  started !== null && started.useOpponentReads === false,
+  'opponent reads were off (record-only policy)',
+  started === null
+    ? 'no session-start event at all'
+    : started.useOpponentReads === undefined
+      ? 'the session-start event does not carry the flag — this session ran a pre-R-1 build. Update and re-run.'
+      : started.useOpponentReads
+        ? 'useOpponentReads was TRUE — this session played a per-villain strategy and cannot join the record-only dataset.'
+        : 'recorded on the session-start event',
+);
+
+check(
+  hands === 0 || handsWithCommitted === hands,
+  'hand events carry heroCommittedBB',
+  hands === 0
+    ? 'no hands yet'
+    : handsWithCommitted === hands
+      ? `all ${hands} hands`
+      : `${hands - handsWithCommitted} of ${hands} hands are missing it — a pre-R-1 build, or a broken path. The stack-off audit cannot run on this session.`,
+);
+
+check(accountingDriftEvents === 0, 'the two accounting paths agree hand by hand', accountingDriftEvents === 0 ? 'no drift events' : `${accountingDriftEvents} accounting-drift event(s) — totals from this session are not trustworthy`);
+
+if (!live && stopEvent && Number.isFinite(stopEvent.netBB)) {
+  const gap = Math.abs(sumResultBB - stopEvent.netBB);
+  check(
+    gap <= 1,
+    'per-hand results sum to the session net',
+    `sum(resultBB) ${sumResultBB.toFixed(1)}bb vs stop netBB ${stopEvent.netBB.toFixed(1)}bb` +
+      (gap <= 1 ? '' : ' — the disagreement that has voided whole datasets before. Halt and fix capture.'),
   );
 }
 

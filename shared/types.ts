@@ -356,6 +356,7 @@ export type AutopilotStopKind =
   | 'all-in'
   | 'action-failed'
   | 'blocked-player'
+  | 'table-change'
   | 'error';
 
 export interface AutopilotStop {
@@ -845,6 +846,14 @@ export interface AppSettings {
    * both wrong. Off restores the pure-chart behaviour, which is also the
    * behaviour every recorded session before this setting existed was played
    * under, so it is the setting to turn off when comparing against them.
+   *
+   * Off by default, and deliberately so: the Tier-2 dataset rule is that
+   * opponent stats are record-only, so every measured session plays the same
+   * strategy regardless of who sat down. Widening a loose player's *arrival*
+   * range by VPIP also inflates hero equity in exactly the spots that stack
+   * hero — a 78%-VPIP player who jams is not jamming 78% of hands. Turning
+   * this on mid-validation makes the sessions incomparable; the session log
+   * records which setting each run played under.
    */
   useOpponentReads: boolean;
 
@@ -905,7 +914,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   browserPath: '',
   tableUrl: 'https://stake.us/casino/games/poker',
   pokerOrigin: 'poker-server\\.com',
-  useOpponentReads: true,
+  useOpponentReads: false,
   autopilot: { ...DEFAULT_AUTOPILOT },
   panicHotkey: 'Alt+X',
 

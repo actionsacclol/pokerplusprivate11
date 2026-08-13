@@ -320,6 +320,36 @@ function mergeState(loaded: Partial<AppSettings> | null): AppSettings {
   };
 }
 
+/**
+ * One-time coercion of `useOpponentReads` back to false, 2026-08-12.
+ *
+ * The default was true for a stretch of builds, which quietly violated the
+ * record-only rule every measured session depends on — and flipping the
+ * default alone fixes nothing for an install whose settings.json already
+ * stores `true`, because the stored value wins the merge. So the stored value
+ * is coerced once, marked by a file rather than a schema field: the marker
+ * says "the migration ran", and a user who re-enables the setting afterwards
+ * is making a choice this must not keep overriding.
+ */
+function migrateOpponentReads(raw: Partial<AppSettings>): void {
+  const marker = path.join(app.getPath('userData'), 'opponent-reads-migrated');
+  try {
+    if (fs.existsSync(marker)) return;
+    if (raw.useOpponentReads === true) {
+      raw.useOpponentReads = false;
+      logger.info(
+        '[settings] one-time migration: useOpponentReads true → false (record-only dataset rule). ' +
+          'Re-enable it in Settings if you genuinely want per-villain reads driving decisions.',
+      );
+    }
+    fs.writeFileSync(marker, new Date().toISOString(), 'utf8');
+  } catch (err) {
+    // A failed marker write means this runs again next boot, which is harmless:
+    // coercing false to false is a no-op.
+    logger.warn(`[settings] opponent-reads migration marker: ${(err as Error)?.message ?? err}`);
+  }
+}
+
 export function load(): AppSettings {
   if (cached) return cached;
   try {
@@ -331,7 +361,14 @@ export function load(): AppSettings {
     // anywhere.
     const text = fs.readFileSync(file(), 'utf8').replace(/^﻿/, '');
     const raw = JSON.parse(text) as Partial<AppSettings>;
+    const readsWereOn = raw.useOpponentReads === true;
+    migrateOpponentReads(raw);
     cached = mergeState(raw);
+    // Persist the coercion immediately. Left unwritten, settings.json keeps
+    // saying `true` until the next unrelated save, and anything reading the
+    // file directly — the check script, a diagnostics bundle — reports a
+    // setting the app is not actually running under.
+    if (readsWereOn && !cached.useOpponentReads) update({});
   } catch (err) {
     // Say so. A corrupt or unreadable settings file means the user is about to
     // see factory defaults and wonder why, and the next `update()` overwrites

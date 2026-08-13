@@ -43,7 +43,10 @@ export type RecordKind =
   | 'skip'
   | 'error'
   | 'stop'
-  | 'observation';
+  | 'observation'
+  // Money that moved outside a hand — a top-up or an unexplained drop. Its own
+  // kind rather than an observation so no result query can sum one in.
+  | 'rebuy';
 
 export interface RecordEntry {
   /** Epoch milliseconds. */
