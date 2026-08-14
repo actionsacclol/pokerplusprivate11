@@ -17,7 +17,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { REFUSED_SWITCHES, isDevToolsChord, refusedSwitches } from './.build/hardening.mjs';
+import { REFUSED_SWITCHES, isDevToolsChord, refusedSwitches, virtualMachineMarker } from './.build/hardening.mjs';
+
+// The VM marker, and its false positives especially — a real PC read as virtual
+// is a paying customer who cannot start a run.
+test('the common hypervisors are recognised from their SMBIOS strings', () => {
+  assert.ok(virtualMachineMarker('VMware, Inc.', 'VMware Virtual Platform', 'Phoenix'));
+  assert.ok(virtualMachineMarker('innotek GmbH', 'VirtualBox', 'innotek GmbH'));
+  assert.ok(virtualMachineMarker('QEMU', 'Standard PC (Q35 + ICH9)', 'SeaBIOS'));
+  assert.ok(virtualMachineMarker('Xen', 'HVM domU', 'Xen'));
+  assert.ok(virtualMachineMarker('Parallels', 'Parallels Virtual Platform', 'Parallels'));
+});
+
+test('a Hyper-V guest trips, but a Surface (also Microsoft) does not', () => {
+  assert.ok(virtualMachineMarker('Microsoft Corporation', 'Virtual Machine', 'Hyper-V UEFI'));
+  assert.equal(virtualMachineMarker('Microsoft Corporation', 'Surface Pro 9', 'Microsoft UEFI'), null);
+});
+
+test('ordinary desktops and laptops are never read as virtual', () => {
+  assert.equal(virtualMachineMarker('Dell Inc.', 'XPS 15 9520', 'Dell Inc.'), null);
+  assert.equal(virtualMachineMarker('ASUSTeK COMPUTER INC.', 'ROG STRIX', 'American Megatrends'), null);
+  assert.equal(virtualMachineMarker('LENOVO', '20XW', 'LENOVO'), null);
+  assert.equal(virtualMachineMarker('Gigabyte Technology Co., Ltd.', 'B550 AORUS', 'American Megatrends'), null);
+  // A real PC with Hyper-V / WSL2 installed still reports its own maker.
+  assert.equal(virtualMachineMarker('Micro-Star International Co., Ltd.', 'MS-7C56', 'American Megatrends'), null);
+});
 
 /** argv as the main process sees it: the executable, then the arguments. */
 const argv = (...args) => ['C:\\Program Files\\Krypt Poker Lite\\Krypt Poker Lite.exe', ...args];

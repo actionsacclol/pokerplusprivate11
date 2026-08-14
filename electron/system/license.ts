@@ -55,6 +55,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { LicenseStatus } from '@shared/types';
 import { applyStrategyPack, strategyPackVersion } from '@shared/poker/charts';
+import { debuggerAttached, virtualMachineReason } from './hardening';
 import { resolveClientContext } from './identity';
 import { logger } from './logger';
 
@@ -307,8 +308,26 @@ export async function status(): Promise<LicenseStatus> {
  * dropped connection never yanks the loop off a table mid-hand.
  */
 export async function assertRunnable(): Promise<{ ok: boolean; message: string }> {
-  // Renew first, so the common case is also the freshest case.
+  // Renew first, so the common case is also the freshest case — and so the VM
+  // signal is reported to the server (with identity) BEFORE the refusal below,
+  // rather than the refusal hiding who hit it.
   const renewed = await heartbeat();
+
+  // A polite, light block: Krypt Poker+ is meant to run on the user's own
+  // machine, and this refuses to START A RUN on a virtual machine while leaving
+  // the app fully usable otherwise. Deliberately not a launch refusal or a ban:
+  // it names the reason and points at the fix, because the false-positive of a
+  // block is a real customer who paid, and the true-positive is worth an alert,
+  // not a lockout.
+  const vm = virtualMachineReason();
+  if (vm) {
+    return {
+      ok: false,
+      message:
+        'Krypt Poker+ runs on your own PC, not a virtual machine. Please install and run it on your main computer.',
+    };
+  }
+
   if (renewed) {
     // The pack rides the same admission as the licence: fetched here so a run
     // starts on the freshest strategy the seat is entitled to. Deliberately
@@ -340,6 +359,20 @@ export async function assertRunnable(): Promise<{ ok: boolean; message: string }
 }
 
 // ── Server calls ───────────────────────────────────────────────────────────
+
+/**
+ * The environment signals reported on every licence call: a VM marker and
+ * whether a debugger is attached. The server attaches identity and alerts a
+ * human — the client never bans on these (a client-side ban only ever hits the
+ * honest user, since a cracker patches the check out).
+ */
+function envSignals(): { vm?: string; dbg?: boolean } {
+  const env: { vm?: string; dbg?: boolean } = {};
+  const vm = virtualMachineReason();
+  if (vm) env.vm = vm;
+  if (debuggerAttached()) env.dbg = true;
+  return env;
+}
 
 async function post(route: string, body: unknown): Promise<{ status: number; json: any }> {
   const res = await fetch(`${server()}/api/scout/${route}`, {
@@ -414,7 +447,7 @@ export async function activate(key: string): Promise<LicenseStatus> {
   const hwid = await computeHwid();
   let res: { status: number; json: any };
   try {
-    res = await post('activate', { key: trimmed, hwid, label: os.hostname().slice(0, 64) });
+    res = await post('activate', { key: trimmed, hwid, label: os.hostname().slice(0, 64), env: envSignals() });
   } catch (err) {
     throw new LicenseError(`Could not reach the licence server (${(err as Error)?.name ?? 'network error'}).`);
   }
@@ -453,7 +486,7 @@ export async function heartbeat(): Promise<boolean> {
 
   let res: { status: number; json: any };
   try {
-    res = await post('heartbeat', { token: data.token });
+    res = await post('heartbeat', { token: data.token, env: envSignals() });
   } catch {
     return false; // offline: keep what we have until it expires
   }

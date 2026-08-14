@@ -43,8 +43,10 @@
  * `scripts/after-pack.cjs` blows the Electron fuses. See those files.
  */
 
+import { execFileSync } from 'node:child_process';
+import inspector from 'node:inspector';
 import { app, type WebContents } from 'electron';
-import { isDevToolsChord, refusedSwitches } from '@shared/hardening';
+import { isDevToolsChord, refusedSwitches, virtualMachineMarker } from '@shared/hardening';
 import { logger } from './logger';
 
 /**
@@ -123,4 +125,66 @@ export function guardDevTools(wc: WebContents): void {
     logger.warn('a DevTools window opened on a packaged build — closing it');
     wc.closeDevTools();
   });
+}
+
+// ── Environment signals (VM / debugger), reported to the licence server ─────
+//
+// These are NOT gates that ban or lock — a client-side ban would only ever hit
+// honest users, since a cracker patches the check out. They are signals the
+// app reports on its licence calls, so the SERVER can attach the buyer's
+// identity and put an alert in front of a human. The one enforcement here is a
+// polite run-start refusal on a VM (see license.assertRunnable), which the
+// user is told about and can act on by moving to their own PC.
+
+let vmReason: string | null | undefined;
+
+/**
+ * A definite virtual-machine marker for this machine, or null. Read once from
+ * the SMBIOS strings in the registry — the same values Windows shows as system
+ * manufacturer/model — and cached. Packaged-only and best-effort: a machine
+ * whose registry cannot be read is treated as a real PC, never blocked on a
+ * failed lookup.
+ */
+export function virtualMachineReason(): string | null {
+  if (vmReason !== undefined) return vmReason;
+  if (!active()) {
+    vmReason = null;
+    return vmReason;
+  }
+  try {
+    const read = (value: string): string => {
+      try {
+        const out = execFileSync(
+          'reg',
+          ['query', 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS', '/v', value],
+          { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+        );
+        // `…    REG_SZ    VMware, Inc.` → the tail after the type token.
+        const m = out.match(/REG_\w+\s+(.+)\s*$/m);
+        return m ? m[1].trim() : '';
+      } catch {
+        return '';
+      }
+    };
+    vmReason = virtualMachineMarker(read('SystemManufacturer'), read('SystemProductName'), read('BIOSVendor'));
+    if (vmReason) logger.warn(`[hardening] this machine looks virtual: ${vmReason}`);
+  } catch {
+    vmReason = null;
+  }
+  return vmReason;
+}
+
+/**
+ * Whether a debugger (the Node inspector) is attached to THIS process right
+ * now. Scoped to our own process on purpose — this app does not, and will not,
+ * enumerate what else the user is running; that scans nothing and bans nobody,
+ * it only reports that someone is poking at us. Cheap enough to call live.
+ */
+export function debuggerAttached(): boolean {
+  if (!active()) return false;
+  try {
+    return typeof inspector.url() === 'string';
+  } catch {
+    return false;
+  }
 }

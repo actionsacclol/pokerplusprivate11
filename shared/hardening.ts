@@ -107,6 +107,54 @@ export function refusedSwitches(argv: readonly string[]): string[] {
  * inspection, users press them, and a build that swallowed them would be a
  * worse build for no gain.
  */
+/**
+ * Definite virtual-machine markers, matched against the machine's SMBIOS
+ * manufacturer / product / BIOS strings.
+ *
+ * Deliberately conservative — this is the "light" in "light VM detection". Only
+ * vendor strings that a real desktop or laptop never carries are here. In
+ * particular it does NOT look at the CPU hypervisor bit or whether Hyper-V is
+ * installed: a normal Windows 11 machine running WSL2, Docker or
+ * virtualization-based security has all of those, and a real PC still reports
+ * its own manufacturer (Dell, ASUS, Lenovo…). A VM reports its hypervisor's.
+ *
+ * The one pair-match is Hyper-V guests, which report manufacturer "Microsoft
+ * Corporation" — but so do Surface devices, whose PRODUCT is "Surface Pro 9",
+ * not "Virtual Machine". So that vendor only counts alongside the product
+ * string, and a Surface never trips.
+ */
+const VM_MARKERS: ReadonlyArray<RegExp> = [
+  /vmware/i,
+  /virtualbox|innotek/i,
+  /qemu/i,
+  /\bkvm\b/i,
+  /\bxen\b/i,
+  /parallels/i,
+  /bochs/i,
+  /virtual machine/i, // Hyper-V product string; Microsoft manufacturer handled below
+];
+
+/**
+ * Whether the SMBIOS strings name a virtual machine. Pure, so the matcher is
+ * testable without a hypervisor to hand; the Electron side reads the registry
+ * and passes the three strings in.
+ *
+ * Returns the marker that matched (for the log/alert line), or null.
+ */
+export function virtualMachineMarker(manufacturer: string, product: string, bios: string): string | null {
+  const hay = `${manufacturer} | ${product} | ${bios}`;
+  for (const re of VM_MARKERS) {
+    if (re.test(hay)) return `${re.source} in "${hay.trim()}"`.slice(0, 200);
+  }
+  // Hyper-V: Microsoft as manufacturer only counts with the VM product string,
+  // which the "virtual machine" marker above already catches — so this is just
+  // the belt to that braces and never fires on a Surface.
+  if (/microsoft corporation/i.test(manufacturer) && /virtual/i.test(product)) {
+    return `hyper-v guest ("${manufacturer} / ${product}")`.slice(0, 200);
+  }
+  return null;
+}
+
 export function isDevToolsChord(input: {
   type: string;
   key: string;
