@@ -54,6 +54,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import type { LicenseStatus } from '@shared/types';
+import { applyStrategyPack, strategyPackVersion } from '@shared/poker/charts';
 import { resolveClientContext } from './identity';
 import { logger } from './logger';
 
@@ -308,7 +309,15 @@ export async function status(): Promise<LicenseStatus> {
 export async function assertRunnable(): Promise<{ ok: boolean; message: string }> {
   // Renew first, so the common case is also the freshest case.
   const renewed = await heartbeat();
-  if (renewed) return { ok: true, message: 'Licence confirmed.' };
+  if (renewed) {
+    // The pack rides the same admission as the licence: fetched here so a run
+    // starts on the freshest strategy the seat is entitled to. Deliberately
+    // not a gate — today's pack matches the shipped charts, and a fetch blip
+    // must never strand a licensed user; the shipped charts are the fallback,
+    // and they simply stop improving.
+    await ensureStrategyPack();
+    return { ok: true, message: 'Licence confirmed.' };
+  }
 
   const data = readStore();
   if (!(await verifyToken(data.token))) {
@@ -347,6 +356,56 @@ function errorOf(json: any, status: number): string {
   return typeof json?.error === 'string' ? json.error : `HTTP ${status}`;
 }
 
+// ── The served strategy ────────────────────────────────────────────────────
+
+let lastPackAt = 0;
+
+/**
+ * Fetch the strategy pack this seat is entitled to and lay it over the
+ * shipped charts, in memory only — nothing lands on disk, so there is no file
+ * for a cracked build to lift.
+ *
+ * This is the inversion of every other protection in this file: it is not a
+ * check the client performs (those are patched out), it is data the server
+ * only hands to a live licensed seat. The shipped charts are frozen at the
+ * version this mechanism landed in; improvements ship in the pack. A build
+ * that never fetches — because its licence path was cut out — plays the old
+ * strategy forever and falls further behind with every tuning pass.
+ *
+ * Failure is quiet and safe by design: the shipped charts remain in force and
+ * a run is never blocked on this fetch. Refreshed at most once per heartbeat
+ * interval.
+ */
+let packInFlight: Promise<void> | null = null;
+
+export function ensureStrategyPack(): Promise<void> {
+  // Single-flight: the run-start path and the heartbeat both ask for this at
+  // the same moment, and one fetch answers both.
+  if (!packInFlight) {
+    packInFlight = fetchPack().finally(() => {
+      packInFlight = null;
+    });
+  }
+  return packInFlight;
+}
+
+async function fetchPack(): Promise<void> {
+  const data = readStore();
+  if (!data.token) return;
+  if (strategyPackVersion() && Date.now() - lastPackAt < HEARTBEAT_INTERVAL_MS) return;
+  try {
+    const res = await post('strategy', { token: data.token });
+    if (res.status !== 200 || !res.json?.charts) return;
+    const applied = applyStrategyPack(res.json);
+    if (applied > 0) {
+      lastPackAt = Date.now();
+      logger.info(`[license] strategy pack ${res.json.version ?? 'unversioned'} in force (${applied} charts)`);
+    }
+  } catch {
+    /* offline or a blip — the shipped charts carry on */
+  }
+}
+
 /** Bind this machine to a key and store the signed token. */
 export async function activate(key: string): Promise<LicenseStatus> {
   const trimmed = (key || '').trim();
@@ -377,6 +436,7 @@ export async function activate(key: string): Promise<LicenseStatus> {
     lastServerOkAt: Date.now(),
   });
   logger.info(`[license] activated — seat ${res.json.activations}/${res.json.maxSeats}`);
+  void ensureStrategyPack();
   return status();
 }
 
@@ -409,6 +469,9 @@ export async function heartbeat(): Promise<boolean> {
   if (!(await verifyToken(fresh))) return false;
 
   writeStore({ ...data, token: fresh, expiresAt: res.json.expiresAt, lastServerOkAt: Date.now() });
+  // The strategy pack renews on the licence's cadence — not awaited, because a
+  // heartbeat caller needs the yes/no, not the charts.
+  void ensureStrategyPack();
   return true;
 }
 

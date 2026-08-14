@@ -161,6 +161,60 @@ function cached(key: string, build: () => Range): Range {
   return r;
 }
 
+// ── The served strategy pack ──────────────────────────────────────────────
+//
+// The notations below are the SHIPPED charts — frozen at the version current
+// when the pack mechanism landed. A licensed session fetches the live pack
+// from the server and lays it over them, in memory only; strategy improvements
+// after this point land in the pack, not here. That inversion is the point:
+// a cracked build keeps these charts forever, and what it is missing is not a
+// check it can patch out but data it never receives — the one protection that
+// does not fight the attacker for control of their own machine.
+
+let packCharts: Record<string, string> | null = null;
+let packVersion = '';
+
+/** The notation actually in force for a chart slot. */
+function notation(key: string, shipped: string): string {
+  return packCharts?.[key] ?? shipped;
+}
+
+/**
+ * Lay a served pack over the shipped charts (or clear with null).
+ *
+ * Every entry must parse to a non-empty range to be accepted — per entry, not
+ * all-or-nothing, so a malformed slot in a served pack degrades exactly one
+ * chart back to its shipped value instead of taking the pack down. Returns
+ * how many entries took effect, which is the caller's log line.
+ */
+export function applyStrategyPack(pack: { version?: unknown; charts?: unknown } | null): number {
+  const incoming = pack?.charts;
+  if (!incoming || typeof incoming !== 'object') {
+    packCharts = null;
+    packVersion = '';
+    rfiCache.clear();
+    return 0;
+  }
+  const accepted: Record<string, string> = {};
+  for (const [key, value] of Object.entries(incoming as Record<string, unknown>)) {
+    if (typeof key !== 'string' || typeof value !== 'string' || value.length > 2000) continue;
+    try {
+      if (parseRange(value).weights.size > 0) accepted[key] = value;
+    } catch {
+      /* one bad slot must not sink the pack */
+    }
+  }
+  packCharts = Object.keys(accepted).length > 0 ? accepted : null;
+  packVersion = packCharts ? String(pack?.version ?? 'unversioned') : '';
+  rfiCache.clear();
+  return Object.keys(accepted).length;
+}
+
+/** Which pack is in force, '' when running on the shipped charts. */
+export function strategyPackVersion(): string {
+  return packVersion;
+}
+
 /** The open-raising range for a seat that is first in. */
 /**
  * The opening range for a seat, optionally shifted wider or tighter.
@@ -183,13 +237,13 @@ function cached(key: string, build: () => Range): Range {
  */
 export function openRange(position: Position, seats: number, shift = 0): Range {
   if (position === 'BB') return cached('rfi:BB', () => parseRange('', 'BB (no RFI)'));
-  if (position === 'SB') return cached('rfi:SB', () => parseRange(SB_RFI, 'SB open'));
+  if (position === 'SB') return cached('rfi:SB', () => parseRange(notation('rfi:SB', SB_RFI), 'SB open'));
   const step = Math.round(Number.isFinite(shift) ? shift : 0);
   const behind = Math.max(
     0,
     Math.min(RFI_NOTATION.length - 1, playersBehind(position, seats) - 2 + step),
   );
-  return cached(`rfi:${behind}`, () => parseRange(RFI_NOTATION[behind], `${position} open`));
+  return cached(`rfi:${behind}`, () => parseRange(notation(`rfi:${behind}`, RFI_NOTATION[behind]), `${position} open`));
 }
 
 // ── Facing a single raise ─────────────────────────────────────────────────
@@ -222,35 +276,54 @@ export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): 
   const threeBet = cached(`${key}:3b`, () => {
     switch (key) {
       case 'vsr:BB':
-        return unionRange(parseRange(THREE_BET_VALUE_BB), parseRange(THREE_BET_BLUFF_BB), 'BB 3-bet');
+        return unionRange(
+          parseRange(notation('vsr:BB:3b-value', THREE_BET_VALUE_BB)),
+          parseRange(notation('vsr:BB:3b-bluff', THREE_BET_BLUFF_BB)),
+          'BB 3-bet',
+        );
       case 'vsr:SB':
-        return unionRange(parseRange(THREE_BET_VALUE_SB), parseRange(THREE_BET_BLUFF_SB), 'SB 3-bet');
+        return unionRange(
+          parseRange(notation('vsr:SB:3b-value', THREE_BET_VALUE_SB)),
+          parseRange(notation('vsr:SB:3b-bluff', THREE_BET_BLUFF_SB)),
+          'SB 3-bet',
+        );
       case 'vsr:IP':
-        return unionRange(parseRange(THREE_BET_VALUE_IP), parseRange(THREE_BET_BLUFF_IP), '3-bet in position');
+        return unionRange(
+          parseRange(notation('vsr:IP:3b-value', THREE_BET_VALUE_IP)),
+          parseRange(notation('vsr:IP:3b-bluff', THREE_BET_BLUFF_IP)),
+          '3-bet in position',
+        );
       default:
-        return unionRange(parseRange(THREE_BET_VALUE_OOP), parseRange(THREE_BET_BLUFF_OOP), '3-bet out of position');
+        return unionRange(
+          parseRange(notation('vsr:OOP:3b-value', THREE_BET_VALUE_OOP)),
+          parseRange(notation('vsr:OOP:3b-bluff', THREE_BET_BLUFF_OOP)),
+          '3-bet out of position',
+        );
     }
   });
   const call = cached(`${key}:call`, () => {
     switch (key) {
       case 'vsr:BB':
-        return parseRange(CALL_BB, 'BB defend');
+        return parseRange(notation('vsr:BB:call', CALL_BB), 'BB defend');
       case 'vsr:SB':
-        return parseRange(CALL_SB, 'SB flat');
+        return parseRange(notation('vsr:SB:call', CALL_SB), 'SB flat');
       case 'vsr:IP':
-        return parseRange(CALL_IP, 'Call in position');
+        return parseRange(notation('vsr:IP:call', CALL_IP), 'Call in position');
       default:
-        return parseRange(CALL_OOP, 'Call out of position');
+        return parseRange(notation('vsr:OOP:call', CALL_OOP), 'Call out of position');
     }
   });
   return { threeBet, call };
 }
 
+const VS3B_FOUR_BET = 'QQ+, AKs, AKo:0.7, A5s:0.4, A4s:0.3';
+const VS3B_CALL = 'JJ, TT:0.6, 99:0.3, AQs, AJs:0.5, KQs:0.5, AQo:0.3';
+
 /** Hero's response to a 3-bet after opening. */
 export function vsThreeBetCharts(): VsRaiseCharts {
   return {
-    threeBet: cached('vs3b:4b', () => parseRange('QQ+, AKs, AKo:0.7, A5s:0.4, A4s:0.3', '4-bet')),
-    call: cached('vs3b:call', () => parseRange('JJ, TT:0.6, 99:0.3, AQs, AJs:0.5, KQs:0.5, AQo:0.3', 'Call 3-bet')),
+    threeBet: cached('vs3b:4b', () => parseRange(notation('vs3b:4b', VS3B_FOUR_BET), '4-bet')),
+    call: cached('vs3b:call', () => parseRange(notation('vs3b:call', VS3B_CALL), 'Call 3-bet')),
   };
 }
 

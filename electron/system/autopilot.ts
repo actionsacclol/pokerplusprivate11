@@ -25,7 +25,7 @@ import { isValidCardSet, parseCards } from '@shared/poker/cards';
 import { tuningFor } from '@shared/poker/profiles';
 import { reconcileStack } from '@shared/accounting';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
-import type { ObservedVillain, Position } from '@shared/poker/charts';
+import { strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
 import {
   actionHumanize,
@@ -518,6 +518,10 @@ export async function start(): Promise<StartResult> {
     // different strategies, and nothing downstream can tell them apart later
     // unless it is written down here.
     useOpponentReads: settings.useOpponentReads,
+    // Which served strategy pack the session played under — null means the
+    // shipped charts. Same reason: two sessions on different packs are two
+    // different bots, and the dataset has to know.
+    strategyPack: strategyPackVersion() || null,
     limits: {
       maxHands: shapedMaxHands,
       maxMinutes: shapedMaxMinutes,
