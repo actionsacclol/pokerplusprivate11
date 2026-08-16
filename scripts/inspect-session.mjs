@@ -74,33 +74,64 @@ let sumResultBB = 0;
 let rebuys = 0;
 let rebuyBB = 0;
 let accountingDriftEvents = 0;
-let lastHandAt = 0;
-const suspectRebuys = [];
+// Hands whose result is larger than the biggest pot that hand's own reads ever
+// saw. Every chip hero loses is in the pot, so this cannot happen honestly —
+// it is the stack falling on a read the pot does not account for, which is what
+// booked a −241bb hand on 2026-08-13 after hero checked every street into 3bb.
+// The loss ceiling in reconcileStack stops it at source; this catches any that
+// still get through.
+const unexplained = [];
+// Hands where the only thing hero did was fold preflop. Those cost a blind. Any
+// real money on them is a stack misread.
+const foldOnlyBroken = [];
+let foldOnly = 0;
+let maxPot = 0;
+let acted = [];
 
 await eachLine(path.join(dir, 'session.jsonl'), (e) => {
   kinds[e.kind] = (kinds[e.kind] ?? 0) + 1;
   if (e.kind === 'session-start') started = e;
   if (e.kind === 'session-end') ended = e;
   if (e.kind === 'stop') stopEvent = e;
+  // How large the pot could have grown, judged from each reading: what was
+  // already in it, plus the price hero faced, plus what hero was about to put
+  // in. `potBB` on a decision is the pot BEFORE hero acts, so bounding on it
+  // alone flags every hand hero raised and won — a raise to 83 into a pot of 36
+  // is not a misread, it is a raise.
+  if ((e.kind === 'decision' || e.kind === 'action') && Number.isFinite(e.potBB)) {
+    maxPot = Math.max(maxPot, e.potBB + (e.toCallBB ?? 0) + (e.sizeBB ?? 0));
+  }
   if (e.kind === 'hand') {
     hands++;
-    if (Number.isFinite(e.resultBB)) sumResultBB += e.resultBB;
-    if (Number.isFinite(e.heroCommittedBB)) handsWithCommitted++;
-    lastHandAt = e.at;
+    const r = e.resultBB ?? 0;
+    if (Number.isFinite(e.resultBB)) sumResultBB += r;
+    if (Number.isFinite(e.heroCommittedBB)) {
+      handsWithCommitted++;
+      // Only what hero PUT IN is bounded by what hero could see. A win is
+      // bounded by the villains' money, which no reading of hero's spot
+      // constrains, so winning big is never evidence of a misread — the gain
+      // side has its own ceiling inside the stack guard.
+      if (Math.max(e.heroCommittedBB, -r) > maxPot + 2) {
+        unexplained.push({ n: e.n, resultBB: r, committedBB: e.heroCommittedBB, maxPot });
+      }
+    }
+    if (acted.length === 1 && acted[0].street === 'preflop' && acted[0].action === 'FOLD') {
+      foldOnly++;
+      if (Math.abs(r) > 3 || (e.heroCommittedBB ?? 0) > 3) {
+        foldOnlyBroken.push({ n: e.n, resultBB: r, committedBB: e.heroCommittedBB });
+      }
+    }
+    maxPot = 0;
+    acted = [];
   }
   if (e.kind === 'rebuy') {
     rebuys++;
     rebuyBB += e.addedBB ?? 0;
-    // A positive "rebuy" seconds after a hand closed is this recorder's known
-    // failure signature: a pot award paid after the boundary, misfiled as a
-    // deposit and subtracted from the session net. The settle grace window
-    // exists to prevent it; one showing up means the window was too short.
-    if ((e.addedBB ?? 0) > 0 && lastHandAt > 0 && e.at - lastHandAt < 3000) {
-      suspectRebuys.push({ addedBB: e.addedBB, secsAfterHand: ((e.at - lastHandAt) / 1000).toFixed(1) });
-    }
   }
   if (e.kind === 'decision') {
     decisions++;
+    // Assistant-mode events are previews of spots nobody played.
+    if (e.mode !== 'assistant') acted.push(e);
     if (Array.isArray(e.opponents)) oppSamples.push(...e.opponents);
   }
   if (e.kind === 'observation' && e.what === 'showdown') showdowns++;
@@ -262,18 +293,40 @@ check(
 
 check(accountingDriftEvents === 0, 'the two accounting paths agree hand by hand', accountingDriftEvents === 0 ? 'no drift events' : `${accountingDriftEvents} accounting-drift event(s) — totals from this session are not trustworthy`);
 
+// There used to be a check here that any positive rebuy within 3s of a hand
+// closing was a pot award misfiled as a deposit. It was wrong, and it was wrong
+// in the expensive direction: the hand event is written by settleHand(), which
+// runs only after the 4s settle grace, so an award is already inside resultBB by
+// the time the event is stamped. The window could therefore only ever flag
+// genuine top-ups — and the matching correction in fleet-report.mjs credited one
+// user with 861.5bb of their own deposits, reading -5.3 bb/100 where the truth
+// was -78.7. Rebuys are money, not results, and no proximity to a hand changes
+// that. Removed 2026-08-15.
+
 check(
-  suspectRebuys.length === 0,
-  'no pot awards were misfiled as rebuys',
-  suspectRebuys.length === 0
-    ? rebuys > 0
-      ? 'every rebuy landed well clear of a hand boundary'
-      : 'no rebuys at all'
-    : `${suspectRebuys.length} "rebuy(s)" landed within 3s of a hand closing (${suspectRebuys
-        .map((r) => `+${r.addedBB}bb @ ${r.secsAfterHand}s`)
-        .join(', ')}) — those are almost certainly won pots subtracted from the net. The session total understates profit by about ${suspectRebuys
-        .reduce((n, r) => n + r.addedBB, 0)
-        .toFixed(1)}bb.`,
+  unexplained.length === 0,
+  'no hand moved more money than its own pot reads can account for',
+  unexplained.length === 0
+    ? hands === 0
+      ? 'no hands yet'
+      : `all ${hands} hands are within the pot that was on the felt`
+    : `${unexplained.length} hand(s) moved money the pot never held: ${unexplained
+        .slice(0, 5)
+        .map((u) => `#${u.n} ${u.resultBB}bb vs max pot ${u.maxPot}bb`)
+        .join(', ')} — the stack read fell where nothing could have taken it. This is the misread the ` +
+      'loss ceiling was built to stop; if it is appearing, the guard is not doing its job.',
+);
+
+check(
+  foldOnlyBroken.length === 0,
+  'hands folded preflop cost no more than a blind',
+  foldOnlyBroken.length === 0
+    ? `${foldOnly} preflop fold-only hand(s), none carrying real money`
+    : `${foldOnlyBroken.length} of ${foldOnly} preflop fold-only hand(s) are booked with real money: ${foldOnlyBroken
+        .slice(0, 5)
+        .map((u) => `#${u.n} ${u.resultBB}bb`)
+        .join(', ')} — hero folded for a blind and cannot have lost this. The stack read is broken; ` +
+      'per-hand statistics from this session are measuring the reader.',
 );
 
 if (!live && stopEvent && Number.isFinite(stopEvent.netBB)) {

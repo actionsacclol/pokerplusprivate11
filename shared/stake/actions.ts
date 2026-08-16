@@ -614,7 +614,11 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
     // at the typing step for why this is taken here rather than there.
     let amountMin: number | null = null;
     let amountMax: number | null = null;
-    if (plan.preset === null && plan.amount !== null && plan.action !== 'FOLD' && plan.action !== 'CHECK' && plan.action !== 'CALL') {
+    // Resolved whenever there is an amount to type, preset or not: when a preset
+    // is planned this is the fallback the step loop reaches for if the preset
+    // cannot be pressed. Costs one querySelectorAll on a path that is already
+    // walking the DOM, and buys back a session that would otherwise have ended.
+    if (plan.amount !== null && plan.action !== 'FOLD' && plan.action !== 'CHECK' && plan.action !== 'CALL') {
       const inputs = Array.prototype.slice.call(
         document.querySelectorAll('input[type="text"], input[type="number"], .bet-amount input, .r-bet-input input'),
       ) as Element[];
@@ -642,7 +646,10 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         best = score;
         amountInput = inputs[i] as HTMLInputElement;
       }
-      if (!amountInput) {
+      // Only fatal when the box was the whole plan. With a preset in hand the
+      // box is just the fallback, and not finding it leaves the preset to do the
+      // job it was always going to do.
+      if (!amountInput && plan.preset === null) {
         return fail(
           `No amount box found, and no preset was given for ${plan.action} ${plan.amount}. Nothing was clicked.`,
         );
@@ -660,10 +667,24 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
       };
       amountMin = attrNum('min');
       amountMax = attrNum('max');
-      if (amountMin === null) {
-        const pre = parseFloat(String((amountInput as HTMLInputElement).value || '').replace(/,/g, ''));
+      // Guarded, not cast: the box is optional now that it is only the fallback
+      // behind a preset, so this can genuinely be null. The `as` that used to
+      // stand here satisfied the compiler and would have thrown inside the page.
+      if (amountMin === null && amountInput) {
+        const pre = parseFloat(String(amountInput.value || '').replace(/,/g, ''));
         if (isFinite(pre) && pre > 0) amountMin = pre;
       }
+    }
+
+    // A preset that will not press is not a dead end while the amount box can
+    // reach the same number. The client greys its preset row in states the read
+    // layer has no name for — mid-animation, or with the sizing UI not yet
+    // engaged — and treating that as fatal ended three of the fleet's sessions
+    // with the wanted preset visible on screen the whole time. Type it instead.
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].type !== 'preset' || steps[i].el) continue;
+      if (!amountInput || plan.amount === null) continue;
+      steps[i] = { el: null, label: String(plan.amount), type: 'amount' };
     }
 
     const planLabels: string[] = [];

@@ -8,12 +8,32 @@
  * and left a 1,000bb phantom in the session totals while the two accounting
  * paths disagreed by 40×.
  *
- * Physics bounds the change between two reads: a stack loses at most what it
- * had (a decrease is always believable), and gains at most the pot on the table
- * — a showdown award. A leap far past that is a misread. This keeps the last
- * trusted value on such a read, but a genuinely large change (a real multiway
- * all-in) still lands, because it persists across reads and a second sighting
- * confirms it where a transient glitch does not.
+ * Physics bounds the change between two reads: a stack gains at most the pot on
+ * the table — a showdown award. A leap far past that is a misread. This keeps
+ * the last trusted value on such a read, but a genuinely large change (a real
+ * multiway all-in) still lands, because it persists across reads and a second
+ * sighting confirms it where a transient glitch does not.
+ *
+ * Losses used to be exempt from all of this, on the reasoning that a decrease is
+ * bounded below by zero and therefore always believable. That was wrong twice
+ * over, and both failures cost real money:
+ *
+ *  - A stack the client did not print reads as 0, which is exactly what busting
+ *    looks like, so a failed read booked a bust and the read that recovered
+ *    booked a phantom win of the same size. The two cancel in the session net,
+ *    which is why it went unnoticed until 43.8% of one export's preflop-folded
+ *    hands turned out to be carrying real money. `readable` now lets the caller
+ *    reject a zero that was never read at all.
+ *
+ *  - A loss is bounded above just as tightly as a gain, and by the same thing:
+ *    the pot. Every chip hero has put into this hand is sitting in it, so hero
+ *    can no more lose more than the pot holds than win more than it holds. One
+ *    hand on 2026-08-13 checked every street with the pot reading 3bb and then
+ *    read the stack 240bb lower in a single pass; it booked -241bb, which was
+ *    the single largest loss in the fleet and 19% of all variance in 2,552
+ *    hands. `maxLossBB` is that ceiling — the high-water pot of the hand, not
+ *    the current read, so a pot already swept at the boundary still permits the
+ *    hand's genuine loss through without delay.
  *
  * Pure and free of Electron so the guard can be pinned by tests; the autopilot
  * holds the state and calls this each pass.
@@ -32,15 +52,29 @@ export interface StackGuardState {
  * Returns the new state; the caller replaces its own with it. `stack` is
  * unchanged when the read is rejected, so results computed off it stay clean.
  */
-export function reconcileStack(state: StackGuardState, next: number, potBB: number): StackGuardState {
+export function reconcileStack(
+  state: StackGuardState,
+  next: number,
+  potBB: number,
+  readable = true,
+  maxLossBB = Number.POSITIVE_INFINITY,
+): StackGuardState {
   if (!Number.isFinite(next) || next < 0) return state;
 
-  // Only an implausible GAIN is a misread; a loss is bounded below by zero and
-  // always believable. The ceiling on a gain is the pot it could win, or — if
-  // the pot has already been swept off the felt when the higher stack is read —
-  // up to roughly doubling through an all-in, whichever is larger, plus slack.
+  // A stack the client never printed is not a stack of zero. Nothing about it is
+  // evidence, so it does not even earn a pending slot.
+  if (!readable) return state;
+
+  // The ceiling on a gain is the pot it could win, or — if the pot has already
+  // been swept off the felt when the higher stack is read — up to roughly
+  // doubling through an all-in, whichever is larger, plus slack.
   const maxGain = Math.max(potBB, 0) + 2 * state.stack + 2;
-  if (next - state.stack <= maxGain) {
+  // The ceiling on a loss is the pot that could have taken it. This is the whole
+  // of the loss rule: a bust is believed at once when the pot accounts for it,
+  // and disbelieved when it does not, so nothing here needs to special-case zero.
+  const maxLoss = Math.max(maxLossBB, potBB, 0) + 2;
+  const impossibleLoss = state.stack - next > maxLoss;
+  if (!impossibleLoss && next - state.stack <= maxGain) {
     return { stack: next, pending: null };
   }
 

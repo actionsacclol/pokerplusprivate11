@@ -98,6 +98,43 @@ let lastLicenceCheck = 0;
 /** Signature of the spot last acted on, so one turn is never acted on twice. */
 let actedSignature = '';
 /**
+ * Consecutive passes that ended in a recoverable transport failure.
+ *
+ * The browser connection is not a stable thing. The provider rotates the poker
+ * iframe's host, the client tears down and rebuilds execution contexts, and CDP
+ * targets come and go underneath all of it. Every one of those arrived here as a
+ * thrown error and ended the run: 13 of the 20 action failures in the 2026-08-15
+ * fleet were transport, not poker — "Not connected to the browser", "Session
+ * with given id not found", "Execution context was destroyed", "CDP connection
+ * closed". None of them is a reason to stop playing; all of them are a reason to
+ * reconnect and look again. The count is what separates a hiccup from a genuine
+ * loss of the table, and it resets on the first clean pass.
+ */
+let transportFailures = 0;
+/**
+ * The spot whose click is in flight right now, empty when none is.
+ *
+ * A click that was sent but whose confirming read never came back is the one
+ * case where the loop cannot tell whether it acted. Banked as acted on transport
+ * failure — see the catch at the bottom of `pass`.
+ */
+let pendingSignature = '';
+/** Consecutive transport failures tolerated before the run really does stop. */
+const TRANSPORT_GIVE_UP = 8;
+
+/**
+ * Is this error the transport dropping, rather than the table saying something?
+ *
+ * Matched on the message because that is all CDP gives us. Deliberately narrow:
+ * anything not on this list still halts, because a failure nobody has classified
+ * is exactly the kind this app has been bitten by before.
+ */
+function isTransportFailure(message: string): boolean {
+  return /not connected to the browser|session with given id not found|execution context was destroyed|cdp connection closed|target closed|websocket|inspected target navigated|none of the \d+ loaded frame/i.test(
+    message,
+  );
+}
+/**
  * Whether hero put in the last raise before the flop, for the hand in progress.
  *
  * Not readable from a snapshot of the table — by the flop the client has swept
@@ -201,6 +238,17 @@ let sessionChipsPerBB = 0;
  * field.
  */
 let handCommittedBB = 0;
+/**
+ * The largest pot seen so far this hand — the ceiling on how much hero's stack
+ * can legitimately fall.
+ *
+ * Every chip hero has committed is in the pot, so a stack that drops by more
+ * than the pot ever held did not lose that money at this table. The high-water
+ * mark rather than the current read, because the pot is swept before the losing
+ * stack is read at the boundary: using the live pot would hold every genuine
+ * losing hand for a confirming read and book it at the wrong number.
+ */
+let handMaxPotBB = 0;
 /**
  * The two accounting paths, kept honest against each other. `sumResultBB`
  * telescopes per-hand results; `lastStackBB - startStackBB` is the stack's own
@@ -425,6 +473,12 @@ export async function start(): Promise<StartResult> {
   if (table.bigBlind <= 0) {
     return { ok: false, message: 'Could not read the blinds, so every size would be guesswork.' };
   }
+  if (!table.heroStackReadable) {
+    // Every baseline below is this number. Starting on a stack that was never
+    // read sets them all to zero, and the whole session's results are measured
+    // from a figure nobody saw.
+    return { ok: false, message: 'Could not read your stack, so there would be nothing to measure results against.' };
+  }
 
   startedAt = Date.now();
   // start() has just verified the licence, so the first mid-run re-check is due
@@ -456,6 +510,9 @@ export async function start(): Promise<StartResult> {
   sessionTableId = table.tableId ?? '';
   sessionChipsPerBB = table.chipsPerBB;
   handCommittedBB = 0;
+  handMaxPotBB = 0;
+  transportFailures = 0;
+  pendingSignature = '';
   sumResultBB = 0;
   lastDriftWarnBB = 0;
   settlePendingAt = 0;
@@ -582,6 +639,9 @@ async function tick(): Promise<void> {
 
   try {
     let table = await stakeTable.read(settings.tableUsername);
+    // A read that came back is the transport working. Anything before this line
+    // is the only thing the failure counter was ever counting.
+    transportFailures = 0;
     lastTable = table;
     // Every pass, not just the ones where it is hero's turn. Most of what
     // there is to learn about the other players happens while hero waits.
@@ -591,10 +651,21 @@ async function tick(): Promise<void> {
     // how to use, `frame` keeps what was on screen.
     recorder.frame(table);
 
-    if (table.heroIndex >= 0) trustStack(table.heroStackBB, table.potBB);
+    // Before the stack, so this pass's pot can vouch for this pass's stack: a
+    // genuine all-in shows the money in the pot on the same read that shows it
+    // gone from the stack.
+    if (table.turn !== 'no-hand' && table.potBB > handMaxPotBB) handMaxPotBB = table.potBB;
+    if (table.heroIndex >= 0) {
+      trustStack(table.heroStackBB, table.potBB, table.heroStackReadable, handMaxPotBB);
+    }
     // Re-read every pass: moving to a different stake mid-session would
     // otherwise keep converting the money at the old table's blinds.
-    if (table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
+    //
+    // Gated on the blinds having actually been read, not on chipsPerBB being
+    // positive: stakeTable falls back to 1 when it cannot read the big blind,
+    // and 1 is a perfectly positive number. Taking that fallback as the stake
+    // reprices the whole table by up to 50x.
+    if (table.bigBlind > 0 && table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
 
     // ── Still the same table? ─────────────────────────────────────────────
     //
@@ -609,7 +680,17 @@ async function tick(): Promise<void> {
       halt('table-change', `The table changed mid-session — stopping so the recording stays one table's story. Start again to keep playing.`);
       return;
     }
-    if (sessionChipsPerBB > 0 && table.chipsPerBB > 0 && Math.abs(table.chipsPerBB - sessionChipsPerBB) > sessionChipsPerBB * 0.005) {
+    // Same gate, and for a sharper reason: a failed blind read presents as
+    // chipsPerBB === 1, so this test read it as a stake change from 0.02 to 1
+    // and killed the session. Eighteen of the fleet's sessions on 2026-08-15
+    // died that way, none of them having changed stake — no session in the whole
+    // export ever *started* at 1. A stake nobody could read is not a new stake.
+    if (
+      sessionChipsPerBB > 0 &&
+      table.bigBlind > 0 &&
+      table.chipsPerBB > 0 &&
+      Math.abs(table.chipsPerBB - sessionChipsPerBB) > sessionChipsPerBB * 0.005
+    ) {
       halt(
         'table-change',
         `The stake changed mid-session (${sessionChipsPerBB} → ${table.chipsPerBB} chips per BB) — stopping so every BB in the recording means the same thing.`,
@@ -649,6 +730,39 @@ async function tick(): Promise<void> {
     // than on hero's actions: an all-in shows up here as the stack hitting
     // zero whether or not the acting click was ours to see.
     if (settlePendingAt === 0 && table.turn !== 'no-hand' && table.heroIndex >= 0) {
+      // A top-up made once the next hand is already dealt. The check below this
+      // one only looks between hands, so a player who busts and rebuys quickly
+      // — before the client deals again — was invisible to it, and their deposit
+      // landed inside the new hand's result as a won pot. One 2026-08-15 export
+      // carried 100 such hands.
+      //
+      // Inside a hand the invariant is exact: hero's stack only falls, because
+      // chips go to the pot and the pot is not paid until the boundary. The
+      // settle above has already closed the previous hand's books and moved
+      // handStartStackBB, so a stack now *above* it is money from outside.
+      //
+      // This leans on the same assumption settleHand already rests on — that a
+      // new hand appearing means the previous pot has been paid. If that ever
+      // stops being true, a late award books here as a top-up. That is the
+      // safer of the two failures and, unlike today's, a visible one: the money
+      // lands on the record as a rebuy event instead of disappearing into a
+      // hand result as winnings nobody won.
+      const arrived = lastStackBB - handStartStackBB;
+      if (arrived > REBUY_MIN_BB) {
+        recorder.write('rebuy', {
+          addedBB: round2(arrived),
+          fromBB: round2(handStartStackBB),
+          toBB: round2(lastStackBB),
+          note: 'top-up after the next hand was dealt',
+        });
+        logger.warn(
+          `[autopilot] stack rose ${arrived.toFixed(1)}bb during a live hand — ` +
+            'booked as a top-up, not a result',
+        );
+        startStackBB += arrived;
+        handStartStackBB = lastStackBB;
+        push();
+      }
       handCommittedBB = Math.max(handCommittedBB, handStartStackBB - lastStackBB);
     }
 
@@ -1420,7 +1534,15 @@ async function tick(): Promise<void> {
     // already in front of you this street. The engine's figure is what is left
     // behind, and typing that would leave a stack's worth of chips behind on
     // the very hand the solver wanted them all in the middle.
-    if (action === 'ALL-IN' && !preset && !oneClickShove) {
+    //
+    // Computed even when a preset will be clicked, because `amount` now rides
+    // along as the fallback for a preset that will not press. An all-in preset
+    // is exactly the one that fails — "Could not find an enabled Max" is what
+    // sent three sessions to a halt — so leaving the engine's figure in the
+    // amount field would have the fallback under-shove on the very hand the
+    // solver wanted everything in the middle. The preset is still preferred;
+    // this only decides what gets typed if it cannot be pressed.
+    if (action === 'ALL-IN' && !oneClickShove) {
       const raiseTo = hero.stackBB + hero.betBB;
       if (raiseTo > 0) exactBB = Number(raiseTo.toFixed(2));
     }
@@ -1444,7 +1566,17 @@ async function tick(): Promise<void> {
       // neither: the button carries its own price and there is nowhere to put a
       // number, so handing one over would only send the click looking for a box
       // that is not there.
-      amount: preset || oneClickShove ? null : Number((exactBB * table.chipsPerBB).toFixed(2)),
+      // Sent alongside a preset too, as the fallback. A preset that reads as
+      // disabled used to end the run outright — "Could not find an enabled Max
+      // button" killed three sessions in the 2026-08-15 fleet, every one of them
+      // with Max sitting right there in the preset row. The click path prefers
+      // the preset and types this only when the preset cannot be pressed, which
+      // reaches the same size by the other road.
+      //
+      // Still null for a one-click shove: that button carries its own price and
+      // there is nowhere to put a number, so handing one over would only send
+      // the click looking for a box that is not there.
+      amount: oneClickShove ? null : Number((exactBB * table.chipsPerBB).toFixed(2)),
       allInIsOneClick: oneClickShove,
       dryRun: false,
       // The price is at or past everything behind, so calling *is* the shove
@@ -1565,7 +1697,11 @@ async function tick(): Promise<void> {
       }
     }
 
+    // From here the click is in flight. If the transport dies before the result
+    // comes back, the catch banks this so the spot is never pressed twice.
+    pendingSignature = signature;
     const outcome = await stakeTable.act(plan);
+    pendingSignature = '';
     if (!outcome.ok) {
       // Ask why before deciding it is fatal.
       //
@@ -1709,7 +1845,41 @@ async function tick(): Promise<void> {
     );
     push();
   } catch (err) {
-    halt('error', `Read or action failed: ${(err as Error).message}`);
+    const message = (err as Error).message ?? String(err);
+    if (!isTransportFailure(message)) {
+      halt('error', `Read or action failed: ${message}`);
+    } else if (++transportFailures >= TRANSPORT_GIVE_UP) {
+      halt(
+        'error',
+        `The browser connection failed ${transportFailures} passes in a row and could not be recovered. ` +
+          `Last error: ${message}`,
+      );
+    } else {
+      // A spot may have been half-acted when the socket went: the click can have
+      // landed with the confirming read lost. Bank the signature anyway so the
+      // next pass cannot press the same button twice — sitting one spot out
+      // costs a blind, acting twice costs the stack.
+      if (pendingSignature) {
+        actedSignature = pendingSignature;
+        pendingSignature = '';
+      }
+      logger.warn(
+        `[autopilot] the browser connection dropped (${message}) — recovering, ` +
+          `attempt ${transportFailures} of ${TRANSPORT_GIVE_UP}`,
+      );
+      waitingOn = 'Lost the browser connection. Reconnecting.';
+      push();
+      try {
+        // Cheapest thing that can work first. The provider rotates the poker
+        // iframe's host, which leaves the socket up and only the frame stale.
+        if (!(await stakeTable.refindFrame())) {
+          await stakeTable.connect(settingsRef().browserPort);
+          await stakeTable.refindFrame();
+        }
+      } catch (again) {
+        logger.warn(`[autopilot] reconnect attempt failed: ${(again as Error).message}`);
+      }
+    }
   } finally {
     busy = false;
     schedule();
@@ -1840,16 +2010,27 @@ function heroCardsReadable(table: DomTable): boolean {
  * a genuinely large change (a real multiway all-in) still lands, because it
  * persists and the next read confirms it, where a transient glitch does not.
  */
-function trustStack(next: number, potBB: number): void {
+function trustStack(next: number, potBB: number, readable = true, maxLossBB = Infinity): void {
   const before = lastStackBB;
-  const res = reconcileStack({ stack: lastStackBB, pending: stackPending }, next, potBB);
+  const res = reconcileStack({ stack: lastStackBB, pending: stackPending }, next, potBB, readable, maxLossBB);
   lastStackBB = res.stack;
   const rejected = res.stack === before && res.pending !== stackPending && res.pending !== null;
   stackPending = res.pending;
+  if (!readable) {
+    logger.warn(
+      `[autopilot] your stack could not be read this pass — holding ${before.toFixed(1)}bb rather than ` +
+        'treating an unread stack as a bust.',
+    );
+    return;
+  }
   if (rejected) {
+    const falling = next < before;
     logger.warn(
       `[autopilot] ignoring an implausible stack read: ${next.toFixed(1)}bb from ${before.toFixed(1)}bb ` +
-        `(pot ${potBB.toFixed(1)}bb) — waiting for a second read to confirm.`,
+        (falling
+          ? `— a fall of ${(before - next).toFixed(1)}bb into a pot that has never held more than ` +
+            `${maxLossBB.toFixed(1)}bb. Waiting for a second read to confirm.`
+          : `(pot ${potBB.toFixed(1)}bb) — waiting for a second read to confirm.`),
     );
   }
 }
@@ -1883,6 +2064,10 @@ function settleHand(cfg: AppSettings['autopilot']): void {
     heroCommittedBB: round2(Math.max(0, handCommittedBB)),
   });
   handCommittedBB = 0;
+  // Cleared only once the hand's books are closed: the losing stack is read at
+  // the boundary, after the pot has been swept, so this hand's pot has to still
+  // vouch for this hand's loss when settleHand banks it above.
+  handMaxPotBB = 0;
 
   // The tripwire between the two accounting paths. They are equal by
   // construction — per-hand results telescope to the stack's own net, with

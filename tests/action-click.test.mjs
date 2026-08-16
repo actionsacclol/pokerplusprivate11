@@ -1245,3 +1245,57 @@ test('a legal amount is left exactly alone', async () => {
     restore();
   }
 });
+
+// ── The preset fallback ───────────────────────────────────────────────────
+//
+// "Could not find an enabled Max button" ended three of the 2026-08-15 fleet's
+// sessions with Max sitting in the preset row the whole time: the client greys
+// that row in states the read layer has no name for, and a preset that would
+// not press used to be fatal. It falls back to the amount box now.
+
+test('a preset that reads as disabled falls back to typing the amount', async () => {
+  const preset = fakeElement('button', 'Max', { disabled: true });
+  const raise = fakeElement('button', 'Raise0.76');
+  const box = fakeElement('input', '', { value: '1.00' });
+  const restore = installDom({ buttons: [fakeElement('button', 'Fold'), preset, raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'ALL-IN', preset: 'Max', amount: 98.5, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.deepEqual(out.clicked, ['type 98.5', 'Raise']);
+    assert.equal(preset.clicks, 0, 'the disabled preset must never be pressed');
+    assert.equal(box.value, '98.5', 'the fallback has to reach the same size');
+    assert.equal(raise.clicks, 1);
+  } finally {
+    restore();
+  }
+});
+
+test('a preset that presses is still preferred to the amount box', async () => {
+  const preset = fakeElement('button', 'Max');
+  const raise = fakeElement('button', 'Raise0.76');
+  const box = fakeElement('input', '', { value: '1.00' });
+  const restore = installDom({ buttons: [fakeElement('button', 'Fold'), preset, raise], inputs: [box] });
+  try {
+    const out = await run({ action: 'ALL-IN', preset: 'Max', amount: 98.5, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.deepEqual(out.clicked, ['Max', 'Raise'], 'the preset is the first choice, not the fallback');
+    assert.equal(preset.clicks, 1);
+    assert.equal(box.value, '1.00', 'the box must be left alone when the preset works');
+  } finally {
+    restore();
+  }
+});
+
+test('a disabled preset with no amount box still fails rather than guessing', async () => {
+  const preset = fakeElement('button', 'Max', { disabled: true });
+  const raise = fakeElement('button', 'Raise0.76');
+  const restore = installDom({ buttons: [fakeElement('button', 'Fold'), preset, raise] });
+  try {
+    const out = await run({ action: 'ALL-IN', preset: 'Max', amount: 98.5, dryRun: false, human: FAST });
+    assert.equal(out.ok, false, 'nothing to type into and nothing to press is still a failure');
+    assert.equal(preset.clicks, 0);
+    assert.equal(raise.clicks, 0, 'half a raise is worse than none');
+  } finally {
+    restore();
+  }
+});

@@ -186,6 +186,17 @@ export interface DomTable {
   potBB: number;
   toCallBB: number;
   heroStackBB: number;
+  /**
+   * Whether `heroStackBB` came from a stack the client actually printed.
+   *
+   * An unread stack used to arrive here as `0`, which is also what a busted
+   * stack looks like — so a read that simply failed booked the hand as a bust,
+   * and the read that recovered booked a phantom win of the same size. The pair
+   * cancels in the session net, which is why it survived so long; one 2026-08-15
+   * export had 43.8% of its preflop-folded hands booked as real money that way.
+   * Nothing may treat a stack of zero as real unless this is true.
+   */
+  heroStackReadable: boolean;
   smallBlind: number;
   bigBlind: number;
   /** Table currency per big blind; every *BB field above is already divided. */

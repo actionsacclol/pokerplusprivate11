@@ -764,6 +764,10 @@ export async function read(heroUsername: string): Promise<DomTable> {
     potBB: potTotal / chipsPerBB,
     toCallBB: toCall / chipsPerBB,
     heroStackBB: heroSeat?.stackBB ?? 0,
+    // `num()` turns an absent stack into 0, which is indistinguishable from a
+    // bust downstream. Say plainly whether the client printed a number, so the
+    // stack guard can refuse to bank a zero it never actually read.
+    heroStackReadable: typeof rawHero?.stack === 'number' && Number.isFinite(rawHero.stack),
     smallBlind,
     bigBlind,
     chipsPerBB,

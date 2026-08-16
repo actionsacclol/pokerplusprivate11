@@ -15,8 +15,8 @@ import { reconcileStack } from './.build/accounting.mjs';
 function run(startStack, reads) {
   let state = { stack: startStack, pending: null };
   const out = [];
-  for (const [next, pot] of reads) {
-    state = reconcileStack(state, next, pot);
+  for (const [next, pot, readable = true, maxLoss = Number.POSITIVE_INFINITY] of reads) {
+    state = reconcileStack(state, next, pot, readable, maxLoss);
     out.push(state.stack);
   }
   return out;
@@ -24,15 +24,81 @@ function run(startStack, reads) {
 
 test('the reported phantom: a busted stack misread as a huge win is ignored', () => {
   // 99bb hero busts to 0 over a hand; one pass misreads the stack as 562bb. The
-  // guard must never trust 562 — that read false-fired the 200bb stop-win.
+  // guard must never trust 562 — that read false-fired the 200bb stop-win. The
+  // bust is genuine and the 205bb pot accounts for it, so it lands at once.
   const trusted = run(99, [
-    [99, 3],
-    [562, 1], // the glitch, on a tiny pot
-    [0, 0], // the real value: busted
-    [0, 0],
+    [99, 3, true, 205],
+    [562, 1, true, 205], // the glitch, on a tiny pot
+    [0, 0, true, 205], // the real value: busted, and the pot says so
+    [0, 0, true, 205],
   ]);
   assert.deepEqual(trusted, [99, 99, 0, 0]);
   assert.ok(!trusted.includes(562), 'the phantom must never be trusted');
+});
+
+test('a fall to zero the pot cannot explain waits for a second read', () => {
+  // The bug this pins: stakeTable's num() turns an unread stack into 0, the
+  // guard used to believe every decrease on sight, and the hand booked as a
+  // bust. The recovering read then booked a phantom win of the same size —
+  // 43.8% of one 2026-08-15 export's preflop-folded hands carried real money
+  // this way. Hero folded preflop, so the pot never held more than 5bb and a
+  // 115bb fall is not something that happened at this table.
+  const trusted = run(115, [
+    [115, 5, true, 5],
+    [0, 5, true, 5], // the read failed — held, not banked
+    [115, 5, true, 5], // it was there all along
+    [114.5, 6, true, 6],
+  ]);
+  assert.deepEqual(trusted, [115, 115, 115, 114.5]);
+  assert.ok(!trusted.includes(0), 'an unexplained zero is never trusted');
+});
+
+test('the -241bb hand: a stack cannot fall by more than the pot ever held', () => {
+  // Caba73 2026-08-13T01-10-30 hand 20, the largest single loss in the fleet and
+  // 19% of all variance across 2,552 hands. Hero CHECKED every street with the
+  // pot reading 3bb throughout, then one pass read the stack 240bb lower. It
+  // booked -241bb. Nothing that checks four streets into a 3bb pot can lose
+  // 240bb, and the pot says so on every read.
+  const trusted = run(273.5, [
+    [273.5, 3, true, 3], // preflop, checked
+    [273.5, 3, true, 3], // flop, checked
+    [273.5, 3, true, 3], // turn, checked
+    [273.5, 3, true, 3], // river, checked
+    [33.5, 3, true, 3], // the impossible fall — held, not banked
+  ]);
+  assert.deepEqual(trusted, [273.5, 273.5, 273.5, 273.5, 273.5]);
+  assert.ok(!trusted.includes(33.5), 'a 240bb loss into a 3bb pot is never trusted');
+});
+
+test('a genuine stack-off is trusted at once, because the pot vouches for it', () => {
+  // The mirror case, and the one that must not regress: hero calls off 80bb and
+  // the pot holds 165bb. The loss is entirely accounted for, so it lands on the
+  // first read — no confirmation delay on real poker.
+  const trusted = run(80, [[0, 165, true, 165]]);
+  assert.deepEqual(trusted, [0]);
+});
+
+test('the swept pot at a boundary still vouches for the hand it just ended', () => {
+  // The pot is swept before the losing stack is read, so the live pot is 0 by
+  // then. Bounding on the hand's HIGH-WATER pot rather than the current read is
+  // what keeps a genuine loss from being held and booked at the wrong number.
+  const trusted = run(100, [
+    [100, 40, true, 40],
+    [60, 0, true, 40], // lost 40 into a pot that held 40; pot now swept
+  ]);
+  assert.deepEqual(trusted, [100, 60]);
+});
+
+test('an unreadable stack is not evidence of anything', () => {
+  // Distinct from a zero read: the client printed nothing at all. It must not
+  // move the trusted value and must not occupy the pending slot either, or a
+  // genuine change arriving next pass would be confirmed against garbage.
+  const trusted = run(100, [
+    [0, 0, false], // nothing printed
+    [0, 0, false],
+    [96, 4], // real again
+  ]);
+  assert.deepEqual(trusted, [100, 100, 96]);
 });
 
 test('ordinary losses are trusted immediately', () => {
