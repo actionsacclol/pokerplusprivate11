@@ -133,11 +133,19 @@ test('a set still stacks off on the same turn', () => {
 test('short stacks still get top pair in', () => {
   // The gate is deep-stack discipline, not nittiness: at a 24bb starting
   // stack, top pair committing is simply poker.
+  //
+  // potBB is bet-INCLUSIVE, matching what the table reader actually hands
+  // over: villain jammed 14 into 10, so the pot on hero's decision is 24.
+  // This test used to pass the pre-bet 10 — which only worked because the
+  // old evCall paid hero's call back as profit, and the two errors
+  // cancelled. When evCall was corrected the mis-conventioned spot priced
+  // as 14-to-win-24 instead of 14-to-win-38 and folded, correctly, given
+  // the inputs it was actually handed.
   const d = decide(
     spot({
       hero: c('Ah Jc'),
       board: c('Jd 8c 3s'),
-      potBB: 10,
+      potBB: 24,
       toCallBB: 14,
       effectiveStackBB: 14,
       heroStackBB: 14,

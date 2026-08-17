@@ -163,3 +163,31 @@ export function readPrice({ buttons, ours, maxBet, heroBet }: PriceInput): Price
 
   return { toCall, source, blocking };
 }
+
+/**
+ * The stake, when the pair read off the page could actually be a stake.
+ *
+ * The page-side pick can be wrong even when it succeeds. It scans the client's
+ * `.value` nodes for text shaped like "0.01/0.02", and before 2026-08-16 it kept
+ * the LAST such match guarded only by `bb > sb` — a test `sb = 0` passes — so a
+ * stray "0/1" counter anywhere below the blinds silently produced `bigBlind = 1`.
+ * The mid-session stake guard then read that as a change from 0.02 to 1 and
+ * ended the run: ten sessions and roughly 280 hands on one user's 2026-08-16
+ * export, two of them while ahead.
+ *
+ * The page-side pick is now anchored and ordered, and this is the second line:
+ * a big blind is a positive multiple of a positive small blind, and no room
+ * spreads a ratio outside 1.5–3. Anything else is a misparse wearing a number,
+ * and is reported as "could not read" rather than repricing the table.
+ *
+ * Returns null when the pair is not believable, which the caller must treat
+ * exactly as it treats a blind that was never printed at all.
+ */
+export function readBlinds(smallBlind: number | null, bigBlind: number | null): { smallBlind: number; bigBlind: number } | null {
+  if (smallBlind === null || bigBlind === null) return null;
+  if (!Number.isFinite(smallBlind) || !Number.isFinite(bigBlind)) return null;
+  if (!(smallBlind > 0) || !(bigBlind > smallBlind)) return null;
+  const ratio = bigBlind / smallBlind;
+  if (ratio < 1.5 || ratio > 3) return null;
+  return { smallBlind, bigBlind };
+}

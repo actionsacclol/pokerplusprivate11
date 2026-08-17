@@ -21,6 +21,8 @@ import {
   OPEN_RE,
   PRESET_RE,
   RAISE_RE,
+  SIT_BACK_RE,
+  SIT_OUT_TOGGLE_RE,
   TABLE_URL_SIGNATURE,
   amountOf,
 } from './.build/stake-labels.mjs';
@@ -106,6 +108,52 @@ test('the reveal prompt is distinguished from an action', () => {
   assert.ok(OPEN_RE.test('Open'));
   assert.ok(OPEN_RE.test('Show cards'));
   assert.ok(!ACTION_RE.test('Open'));
+});
+
+// The sit-out prompt, from the button probe of the 2026-08-16 run: the client
+// renders it "I’m Back", with a curly apostrophe, alongside the buy-in panel.
+// Nothing in the app could see it, so a busted run sat benched for eleven
+// minutes and lost the seat.
+test('the sit-out prompt is matched as this client actually writes it', () => {
+  assert.ok(SIT_BACK_RE.test('I’m Back'), 'the curly apostrophe is what the live client renders');
+  assert.ok(SIT_BACK_RE.test("I'm Back"), 'a straight apostrophe must work too');
+  assert.ok(SIT_BACK_RE.test('I am back'));
+});
+
+test('the inactivity prompt is not the player\'s own sit-out control', () => {
+  // The distinction the whole feature turns on. "Sit out" is a decision the
+  // player made; the inactivity prompt is something the client did to them.
+  // An earlier pattern matched the toggle's wording too, which would have had
+  // the loop un-tick a sit-out the player had just chosen.
+  for (const label of ['Sit In', 'Rejoin', 'Return to table', 'Sit out', 'Sit Out Next Hand']) {
+    assert.ok(!SIT_BACK_RE.test(label), `${label} must not read as the inactivity prompt`);
+  }
+
+  assert.ok(SIT_OUT_TOGGLE_RE.test('Sit out'));
+  assert.ok(SIT_OUT_TOGGLE_RE.test('Sit Out Next Hand'));
+  // And the toggle pattern must not catch the way back in, or a ticked box and
+  // the prompt would cancel each other out.
+  assert.ok(!SIT_OUT_TOGGLE_RE.test('I’m Back'));
+  assert.ok(!SIT_OUT_TOGGLE_RE.test('Sit In'));
+});
+
+test('the sit-out prompt is neither an action nor a navigation button', () => {
+  // Clicking it moves no chips, so it must never be counted as a move.
+  assert.ok(!ACTION_RE.test('I’m Back'));
+  assert.ok(!PRESET_RE.test('I’m Back'));
+
+  // And the pattern must stay narrow. A bare "Back" is on every dialog the
+  // client draws; matching it would navigate out of the table instead of
+  // rejoining it, which is a worse failure than the one this fixes.
+  assert.ok(!SIT_BACK_RE.test('Back'));
+  assert.ok(!SIT_BACK_RE.test('Go Back'));
+  assert.ok(!SIT_BACK_RE.test('Back to Lobby'));
+
+  // Nor may it catch anything on the buy-in panel that sat beside it. Those put
+  // money on the table, and the app deliberately does not.
+  for (const label of ['Auto Buy-In', 'Min', '60BB', '80BB', 'Max', 'Ok', 'Sit Out']) {
+    assert.ok(!SIT_BACK_RE.test(label), `${label} must not read as the sit-out prompt`);
+  }
 });
 
 test('the injected patterns reach the page-side scripts intact', async () => {

@@ -428,14 +428,38 @@ async function fetchPack(): Promise<void> {
   if (strategyPackVersion() && Date.now() - lastPackAt < HEARTBEAT_INTERVAL_MS) return;
   try {
     const res = await post('strategy', { token: data.token });
-    if (res.status !== 200 || !res.json?.charts) return;
+    // Said out loud, all three ways it can come to nothing.
+    //
+    // Every one of these used to be a bare `return`, and the result was that a
+    // client running entirely on its shipped charts looked exactly like one
+    // running the server's. Sessions recorded `strategyPack: null` and no line
+    // anywhere said whether that meant "the server publishes no pack" or "the
+    // request failed" — so a fortnight of chart work on the server could have
+    // been reaching nobody and nothing would have shown it. The shipped charts
+    // still carry on; that part was right. It just has to be visible.
+    if (res.status !== 200) {
+      logger.warn(`[license] strategy pack not fetched (HTTP ${res.status}) — running on the shipped charts`);
+      return;
+    }
+    if (!res.json?.charts) {
+      logger.info('[license] the server published no strategy pack — running on the shipped charts');
+      return;
+    }
     const applied = applyStrategyPack(res.json);
     if (applied > 0) {
       lastPackAt = Date.now();
       logger.info(`[license] strategy pack ${res.json.version ?? 'unversioned'} in force (${applied} charts)`);
+    } else {
+      logger.warn(
+        `[license] strategy pack ${res.json.version ?? 'unversioned'} arrived but no chart in it was accepted — ` +
+          'running on the shipped charts',
+      );
     }
-  } catch {
-    /* offline or a blip — the shipped charts carry on */
+  } catch (err) {
+    logger.warn(
+      `[license] could not reach the strategy pack (${(err as Error)?.message ?? 'network error'}) — ` +
+        'running on the shipped charts',
+    );
   }
 }
 

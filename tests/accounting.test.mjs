@@ -175,3 +175,44 @@ test('results telescope: summed per-hand deltas equal the net change', () => {
   assert.equal(net, 4, '100 -> 104 net +4');
   assert.ok(!boundaries.includes(500), 'the glitch never entered the totals');
 });
+
+// ── A folded hero's loss is bounded by what they put in, not by the pot ────
+//
+// The loss ceiling shipped 2026-08-15 bounds a fall by the hand's high-water
+// pot. That is right while hero is in the hand and wrong the moment hero folds:
+// the pot goes on growing on other players' money while hero's exposure is
+// frozen. CrapsCruz713's 2026-08-16 export still booked -96.5bb and -128bb on
+// hands whose only action was a preflop fold, because those pots got big enough
+// to cover the phantom bust. 48 hands in that file clear the pot ceiling; 44
+// more sat under it and needed this.
+
+test('a folded hero cannot lose more than they committed, however big the pot', () => {
+  // Hero folded the big blind for 1bb. The others build a 100bb pot around them,
+  // then a failed read prints the stack as 0.
+  const s = reconcileStack({ stack: 99, pending: null }, 0, 100, true, 100, 1);
+  assert.equal(s.stack, 99, 'the fall is refused — hero has 1bb at risk, not 99');
+  assert.equal(s.pending, 0, 'and it is held for a confirming read rather than banked');
+});
+
+test('the real 2026-08-16 phantom busts are refused', () => {
+  // Both taken from CrapsCruz713's export: preflop folds booked at -96.5 and
+  // -128bb against pots that were large enough to pass the old rule.
+  for (const [stack, potReached] of [[96.5, 100], [128, 140]]) {
+    const s = reconcileStack({ stack, pending: null }, 0, potReached, true, potReached, 1);
+    assert.equal(s.stack, stack, `a ${stack}bb fall on a folded hand must not be banked`);
+  }
+});
+
+test('a folded hero who genuinely committed a lot is still believed', () => {
+  // Hero put in 40bb and then folded to a river shove. The fall to 59 is real
+  // and has to land — the ceiling is hero's own commitment, not zero.
+  const s = reconcileStack({ stack: 99, pending: null }, 59, 120, true, 120, 40);
+  assert.equal(s.stack, 59, 'a fall inside what hero actually committed is believed at once');
+});
+
+test('the pot rule still governs while hero is in the hand', () => {
+  // Unchanged behaviour: null means hero has not folded, so the high-water pot
+  // is the ceiling and a genuine bust into a big pot lands immediately.
+  const s = reconcileStack({ stack: 99, pending: null }, 0, 100, true, 100, null);
+  assert.equal(s.stack, 0, 'a real bust into a pot that accounts for it is believed');
+});

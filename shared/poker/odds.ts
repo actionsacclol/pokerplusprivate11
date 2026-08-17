@@ -53,9 +53,28 @@ export function bluffBreakEven(betToPot: number): number {
   return betToPot / (1 + betToPot);
 }
 
-/** EV of calling, relative to folding (which is always 0). */
+/**
+ * EV of calling, relative to folding (which is always 0).
+ *
+ * `pot` arrives bet-inclusive — the table reader folds the current street's
+ * bets in before handing it over (see `betToPotRatio` above, which exists
+ * because of exactly that convention). So the win branch nets `pot`, full
+ * stop: hero's call comes back with it, but chips you get back are not chips
+ * you won.
+ *
+ * The old formula credited `pot + toCall` on a win — hero's own call counted
+ * as profit — which put this function at war with `potOdds` four lines up:
+ * the breakeven equity worked out to toCall/(pot + 2·toCall) instead of
+ * toCall/(pot + toCall). Every marginal call the engine ever made was
+ * subsidized by that gap, and the subsidy grew with the bet — at a pot-sized
+ * bet the model thought 25% equity broke even on a 33% price. The engine's
+ * own `requiredEquity` and its own `ev` disagreed inside the same decision,
+ * and the ev was the one that acted. Found by the 2026-08-17 research sweep,
+ * confirmed independently by two reviewers against this file's own
+ * conventions.
+ */
 export function evCall(equity: number, pot: number, toCall: number): number {
-  return equity * (pot + toCall) - (1 - equity) * toCall;
+  return equity * pot - (1 - equity) * toCall;
 }
 
 /**

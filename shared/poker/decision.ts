@@ -12,7 +12,7 @@
  */
 
 import type { Card } from './cards';
-import { prettyCards } from './cards';
+import { prettyCards, rankOf } from './cards';
 import {
   estimateVillainRange,
   isInPosition,
@@ -67,6 +67,18 @@ export interface Spot {
   villainCalledThreeBet?: boolean;
   /** Villain action on the current street: 0 passive, 1 bet, 2 raised. */
   villainAggression: number;
+  /**
+   * How many postflop streets villain has bet into hero this hand, this one
+   * included. 1 is a single stab; 3 is a player who has fired every street.
+   *
+   * `villainAggression` sees only the street in front of it, so three barrels
+   * were priced as three unrelated bets and hero check-called them one at a
+   * time. Across the two clean exports those hands were 2.8% of all hands and
+   * 60% of all losses, with the damage rising monotonically in the number of
+   * streets called: −821 bb/100 at one, −1,043 at two, −2,128 at three.
+   * Optional, and 0 when absent, so existing callers price exactly as before.
+   */
+  villainBarrels?: number;
   /**
    * The measured read on the villain being faced, when there is one worth
    * having. Absent means fall back to the positional chart.
@@ -149,6 +161,29 @@ export interface Decision {
   strength: HandStrength;
   exact: boolean;
   ms: number;
+  /**
+   * The model internals behind the decision, surfaced for the recorder.
+   *
+   * These numbers have always been computed and then thrown away, which is why
+   * every leak hunt so far has meant replaying whole sessions through a
+   * rebuilt engine to recover figures the engine had in hand at the moment it
+   * acted. Logged instead, a leak localizes with a grep: which calls were made
+   * against how much modelled fold equity, what the engine believed it beat
+   * when called, how many barrels it had already paid off.
+   *
+   * Null postflop when no bet/raise plan was priced, and always null preflop
+   * — the chart is the model there.
+   */
+  model: {
+    /** Chance every villain folds to the priced bet/raise, per the response model. */
+    foldEquity: number;
+    /** Hero's equity against the slice of the range that continues. */
+    eqCalled: number;
+  } | null;
+  /** Villain's bet as a fraction of the pot it was bet into. 0 when unpriced. */
+  betToPot: number;
+  /** Postflop streets villain has barrelled into hero this hand, this one included. */
+  barrels: number;
 }
 
 export function streetOf(board: Card[]): Street {
@@ -248,6 +283,18 @@ export function decide(spot: Spot): Decision {
 // stack-off it summed to — so this gate prices the *hand's* commitment, not
 // the action's, and it asks the question the pool answers plainly: money this
 // big from these players is a value hand, so what does hero beat?
+
+/**
+ * Set-mining a pocket pair against a 3-bet: how much must still be behind,
+ * as a multiple of the call.
+ *
+ * A set flops 11.8% of the time — about one in eight and a half — and the
+ * standard price for chasing that is 15-20x the call in chips you can still
+ * win. 18 is deliberately the tight end of that band.
+ */
+const SET_MINE_RATIO = 18;
+/** ...and never for a stack too small to be worth stacking anyone off with. */
+const SET_MINE_MIN_BEHIND_BB = 25;
 
 /** Committing more than this fraction of the hand's starting stack is a stack-off. */
 const COMMIT_TRIGGER_FRAC = 0.4;
@@ -434,7 +481,11 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // multiway pot it built itself.
       const openTo = toCall + inFront;
       const callers = Math.max(0, Math.min(3, Math.round((pot - 1.5 - openTo) / Math.max(1, openTo))));
-      const target = clampBet(openTo * (ip ? 3 : 4) + callers * openTo, toCall * 2, eff);
+      // 4x/5x, up from 3x/4x. The 3-bet range above is now value-only, and a
+      // value range against a pool that folds to 3-bets 22-27% of the time
+      // wants the pot big while it is ahead — the small "keep their bluffs in"
+      // sizing was priced for a pool that re-bluffs, and this one does not.
+      const target = clampBet(openTo * (ip ? 4 : 5) + callers * openTo, toCall * 2, eff);
       let size = commitSize(target, eff, pot + target * 2);
       // Same escalation guard as the 4-bet: deep stacks only jam with the
       // hands that are jamming for value.
@@ -518,6 +569,12 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     observed: spot.villainObserved ?? null,
     streetAggression: 0,
     betToPot: 0,
+    // The raise's size, which the preflop range model never saw before: a
+    // 2.5bb open and a 37bb limp-raise were the same “opening range”, and
+    // 54s once called 37bb off the back of that. betToPotRatio handles the
+    // bet-inclusive pot convention.
+    raiseToPot: facingRaise && toCall > 0 ? betToPotRatio(toCall, pot) : 0,
+    raiseNumber: spot.facingThreeBet ? 2 : 1,
     street: 'preflop',
   });
   const eq = handEquity(spot.hero, [], Math.max(1, spot.villains), {
@@ -526,6 +583,30 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     villainRanges: new Array(Math.max(1, spot.villains)).fill(villainRange),
     timeBudgetMs: 120,
   });
+
+  // The veto in the other direction: a chart CALL that cannot beat the range
+  // this raise actually represents.
+  //
+  // The charts answer "is this hand in the calling range against an ordinary
+  // raise" — they cannot see the size, and the size-narrowed villain range
+  // above can. When the raise is big enough that hero's equity against the
+  // narrowed range no longer covers the price, the chart's call is a call
+  // against an opponent who is not at the table. All three recorded
+  // catastrophic big calls (54s for 37bb among them) pass the chart and fail
+  // this test. The small-slack margin (−0.02) keeps borderline standard calls
+  // exactly where the chart put them; the 4.5bb floor keeps single-raised
+  // pots out of it entirely. Set-mining, re-jams and the BB price defend are
+  // untouched — set-mining runs after this and may still rescue a pair on
+  // implied odds, which is a different argument than beating the range.
+  if (action === 'CALL' && facingRaise && toCall > 4.5 && !reJamDepth && eq.equity < required - 0.02) {
+    action = 'FOLD';
+    sizeBB = 0;
+    reasons.push(
+      `The chart calls here, but a raise this size represents ${(rangePercent(villainRange) * 100).toFixed(1)}% of hands ` +
+        `and ${strength.label} wins ${(eq.equity * 100).toFixed(1)}% against that — short of the ${(required * 100).toFixed(0)}% price. Folding.`,
+    );
+    alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'the chart line, priced against an ordinary raise' });
+  }
 
   // The chart is the plan; the price is the veto. Out of the big blind against
   // a small raise the pot lays odds the chart never sees — a min-raise offers
@@ -549,6 +630,42 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     );
   } else if (action === 'FOLD' && spot.position === 'BB' && facingRaise && required <= 0.25) {
     reasons.push(`You are getting ${(required * 100).toFixed(0)}% — closing the action this cheaply is close, but this hand plays too badly out of position to defend profitably.`);
+  }
+
+  // The same veto, for the one hand class the 3-bet chart is systematically
+  // wrong about: a small pocket pair being offered set-mining odds.
+  //
+  // `vsThreeBetCharts` is a pure lookup — it reads two cards and nothing else —
+  // so it folds 66 to a 9bb 3-bet with 90bb behind exactly as fast as it folds
+  // 66 to a 100bb jam. The second is a clear fold. The first is a clear call,
+  // and it was being folded: a set arrives 11.8% of the time and the stack
+  // behind pays for it many times over.
+  //
+  // Priced off the chips still to be won rather than the pot, because a set is
+  // paid by the stack, not by what is already in the middle. 18x the call is
+  // the conservative end of the usual 15-20x, and this pool's 3-betting range
+  // is value-heavy enough to pay a set off, so the conservative end is the
+  // right one to sit on: the correction should be narrow, not a licence to
+  // start calling 3-bets. Across every session on disk exactly two spots clear
+  // it — 55 at 22:1 and 44 at 25:1 — and the 77 that folded to a 22x jam still
+  // folds, which is the shape this is meant to have.
+  const setMineBehind = Math.max(0, eff - toCall);
+  if (
+    action === 'FOLD' &&
+    spot.facingThreeBet &&
+    rankOf(a) === rankOf(b) &&
+    toCall > 0 &&
+    setMineBehind >= SET_MINE_MIN_BEHIND_BB &&
+    setMineBehind >= toCall * SET_MINE_RATIO
+  ) {
+    action = 'CALL';
+    sizeBB = toCall;
+    reasons.push(
+      `${strength.label} is not in the chart's continuing range, but ${toCall.toFixed(1)}bb to call with ` +
+        `${setMineBehind.toFixed(0)}bb behind is ${(setMineBehind / toCall).toFixed(0)}:1 — set-mining odds. ` +
+        'Calling to flop a set, and folding when it misses.',
+    );
+    alternatives.push({ action: 'FOLD', sizeBB: 0, ev: 0, note: 'the chart line' });
   }
 
   // ── The commitment gate, preflop ──────────────────────────────────────────
@@ -676,9 +793,9 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
    * difference is the difference between calling a hundred blinds with trips
    * on a board full of straights and folding them.
    */
-  const bettingExpansion =
+  const bettingInput =
     toCall > 0 && spot.board.length >= 3
-      ? bettingRange({
+      ? {
           villain: estimateVillainRange({
             position: spot.villainPosition ?? null,
             seats: spot.seats,
@@ -704,6 +821,15 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
           // draws, any pair — and honest-ranging it would fold the hands a
           // short stack lives on.
           jam: (toCall >= eff * 0.9 && (street !== 'flop' || startEff > 40)) || commitCall,
+          // How much of hero's stack this costs, which is the other half of what
+          // makes a raise frightening. The two biggest losses in 1,805 recorded
+          // hands were raises taking 84% and 56% of the stack that both slipped
+          // under the `jam` threshold above and were priced as ordinary raises.
+          stackFraction: eff > 0 ? toCall / eff : 0,
+          // How many streets they have now bet into hero. The single largest
+          // replicating leak in the corpus is hero calling these down one
+          // street at a time, each call priced as though it were the first.
+          barrels: spot.villainBarrels ?? 0,
           // A raise over a bet gets the raise treatment — tighter value,
           // near-zero bluffs — so the equity on the HUD is the equity the
           // decision actually uses. Short stacks are exempt for the same
@@ -712,8 +838,12 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
           // 1 is the full narrowing. Lower keeps the bettor's range wider, which
           // is the dial between "a bet means a hand" and "this pool bets a lot".
           tightness: tuningOf(spot).villainTightness,
-        })
+          // How many players the bet was made into — the crowd squeezes both
+          // the value width and (much harder) the bluff share.
+          villains,
+        }
       : null;
+  const bettingExpansion = bettingInput ? bettingRange(bettingInput) : null;
 
   /**
    * The narrowed betting range belongs to the player who BET — and to nobody else.
@@ -795,6 +925,9 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
   let action: ActionKind;
   let sizeBB = 0;
   let ev = 0;
+  // The response-model numbers behind whichever aggressive plan won, kept for
+  // the recorder. Calls carry null: their model number is `eq` itself.
+  let chosenModel: Decision['model'] = null;
 
   if (toCall > 0) {
     // ── Facing a bet ──────────────────────────────────────────────────────
@@ -844,6 +977,40 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // hand on principle.
     const honestBlocked = facingRaiseHere && !raiseBandOk && !strongDraw && eq < required + 0.1;
 
+    // ── The bluff-catcher barrel gate ─────────────────────────────────────
+    //
+    // The 60%-of-losses leak, addressed where it actually lives. A one-pair
+    // hand calling a second or third barrel is calling almost entirely on the
+    // bluff share of the model — and the bluff share is the least trustworthy
+    // number in it, because it is theory-derived while this pool's barrels are
+    // measured to be value-heavy. So the call has to survive the question the
+    // model cannot fudge: if this is never a bluff, what do I beat? Equity
+    // against the VALUE-ONLY slice must reach 60% of the price. A hand that
+    // fails is winning only when villain is bluffing, priced by a bluff
+    // frequency nobody measured. Draws are exempt (their equity is real
+    // cards, not range guesses); so is anything two-pair-plus.
+    let barrelBlocked = false;
+    const barrelsIn = spot.villainBarrels ?? 0;
+    if (!commitBlocked && !honestBlocked && barrelsIn >= 2 && toCall >= 4 && strength.category <= 1 && !strongDraw && bettingInput) {
+      const valueSlice = bettingRange({ ...bettingInput, valueOnly: true });
+      if (valueSlice) {
+        const vsValue = handEquity(spot.hero, spot.board, villains, {
+          iterations: Math.max(2000, Math.round((spot.simIterations ?? 15000) / 4)),
+          seed: spot.seed,
+          villainRanges: new Array(villains).fill(villainRange),
+          villainExpansions: Array.from({ length: villains }, (_, i) => (i === 0 ? valueSlice : null)),
+          timeBudgetMs: 120,
+        });
+        if (vsValue.samples > 0 && vsValue.equity < required * 0.6) {
+          barrelBlocked = true;
+          reasons.push(
+            `Barrel ${barrelsIn}: against the value half of this line ${strength.label} wins only ` +
+              `${(vsValue.equity * 100).toFixed(1)}% — the call is funded entirely by modelled bluffs this pool does not make. Folding.`,
+          );
+        }
+      }
+    }
+
     const commitRaise = committed + raiseTo >= Math.max(COMMIT_MIN_BB, COMMIT_TRIGGER_FRAC * Math.max(1, startEff));
     const canRaiseForValue =
       eq >= gate + 0.04 &&
@@ -876,6 +1043,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = raiseTo >= eff ? 'ALL-IN' : 'RAISE';
       sizeBB = Math.min(raiseTo, eff);
       ev = evR;
+      chosenModel = { foldEquity: raisePlan.foldEquity, eqCalled: raisePlan.eqCalled };
       reasons.push(`${strength.label} is ahead of their betting range ${(eq * 100).toFixed(1)}% of the time — raise for value.`);
       reasons.push(
         `Raising still gets called by ${((1 - raisePlan.foldEquity) * 100).toFixed(0)}% of it, and you beat that ${(raisePlan.eqCalled * 100).toFixed(0)}% of the time.`,
@@ -885,11 +1053,12 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = raiseTo >= eff ? 'ALL-IN' : 'RAISE';
       sizeBB = Math.min(raiseTo, eff);
       ev = evR;
+      chosenModel = { foldEquity: raisePlan.foldEquity, eqCalled: raisePlan.eqCalled };
       reasons.push(
         `Semi-bluff: ${strength.label} has ${strength.outs} outs, and the raise folds out ${(raisePlan.foldEquity * 100).toFixed(0)}% of their betting range.`,
       );
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC, note: 'the lower-variance line' });
-    } else if (evC > 0 && !commitBlocked && !honestBlocked) {
+    } else if (evC > 0 && !commitBlocked && !honestBlocked && !barrelBlocked) {
       action = 'CALL';
       sizeBB = toCall;
       ev = evC;
@@ -912,7 +1081,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       // overbet: the money "behind" has mostly already gone in.
       const impliedRescue =
         strongDraw && streetsToCome >= 1 && spr >= 2.5 && betToPot <= 1.2 && evC > -Math.min(toCall * 0.35, 2);
-      if (impliedRescue && spot.style !== 'conservative' && !commitBlocked && !honestBlocked) {
+      if (impliedRescue && spot.style !== 'conservative' && !commitBlocked && !honestBlocked && !barrelBlocked) {
         action = 'CALL';
         sizeBB = toCall;
         ev = evC;
@@ -980,7 +1149,40 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const styleMargin = tuningOf(spot).betMargin;
     const hasInitiative = spot.heroWasAggressor === true || spot.heroBetPriorStreet === true;
     const initiativeMargin = hasInitiative ? -0.02 : spot.heroWasAggressor === false ? 0.06 : 0;
-    const margin = pot * (styleMargin + initiativeMargin + Math.max(0, villains - 1) * 0.03);
+
+    // ...but none of that reasoning applies to a hand that beats the callers.
+    //
+    // Every term in the margin prices the risk in a bet that needs folds: a
+    // donk into the raiser's range needs them, and each extra opponent is
+    // another player who has to find one. When hero is ahead of the range that
+    // calls, both costs invert — a caller who is behind is the entire point of
+    // the bet, and a second one is better than the first. Charging a value hand
+    // 9% of the pot to bet is asking it to prove something that is not in
+    // question.
+    //
+    // Left in, it checked a made straight on the river, heads-up, into a
+    // 132.5bb pot: the model scored betting 137.56bb against 126.73bb for
+    // checking — a 10.8bb edge — and the margin demanded 11.9bb. The reason
+    // string it printed said betting was worth more, and it checked anyway. 80
+    // of 581 recorded free-bet spots were checked holding better than 55%
+    // equity, including flopped sets and made straights.
+    //
+    // `eqCalled` is the honest test and it is already computed: it is hero's
+    // equity against the part of their range that does not fold. Above 50%,
+    // this is a value bet by definition.
+    //
+    // Only the *penalties* are waived — the donk penalty and the per-opponent
+    // one. The initiative discount is kept, and keeping it is not a detail: a
+    // first attempt substituted the style margin outright, which for a value
+    // hand holding the initiative meant 3% of pot where the old rule charged
+    // 1%, and it turned two recorded value bets into checks. Written this way
+    // the margin can only ever fall, so this can add value bets and never
+    // remove one. The style margin survives in every branch, so a bet still has
+    // to beat checking by more than rounding.
+    const valueBet = best !== null && best.eqCalled >= 0.5;
+    const donkPenalty = valueBet ? 0 : Math.max(0, initiativeMargin);
+    const crowdPenalty = valueBet ? 0 : Math.max(0, villains - 1) * 0.03;
+    const margin = pot * (styleMargin + Math.min(0, initiativeMargin) + donkPenalty + crowdPenalty);
 
     // The continuation bet the response model cannot find on its own: heads-up
     // as the raiser on a dry, static board, betting small with the entire range
@@ -1022,6 +1224,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = best.total >= eff ? 'ALL-IN' : 'BET';
       sizeBB = Math.min(best.total, eff);
       ev = best.ev;
+      chosenModel = { foldEquity: best.foldEquity, eqCalled: best.eqCalled };
 
       const board = describeTexture(texture);
       if (eq >= gate) {
@@ -1050,6 +1253,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = 'BET';
       sizeBB = smallest.total;
       ev = smallest.ev;
+      chosenModel = { foldEquity: smallest.foldEquity, eqCalled: smallest.eqCalled };
       const board = describeTexture(texture);
       reasons.push(
         `You raised preflop and this ${board || 'dry'} board belongs to your range — ` +
@@ -1086,7 +1290,11 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     reasons.push(`SPR is ${spr.toFixed(1)} — this pot is already committed, so the bet is effectively for stacks.`);
   }
 
-  return finish(spot, street, action, sizeBB, eqResult, required, ev, strength, villainRange, reasons, alternatives, started, villainRange.label, 1);
+  return finish(spot, street, action, sizeBB, eqResult, required, ev, strength, villainRange, reasons, alternatives, started, villainRange.label, 1, {
+    model: chosenModel,
+    betToPot,
+    barrels: spot.villainBarrels ?? 0,
+  });
 }
 
 /**
@@ -1129,6 +1337,7 @@ function finish(
   started: number,
   chartName: string,
   chartWeight: number,
+  extras?: { model: Decision['model']; betToPot: number; barrels: number },
 ): Decision {
   // Folding for nothing is never the answer.
   //
@@ -1217,6 +1426,9 @@ function finish(
     strength,
     exact: eq.exact,
     ms: Date.now() - started,
+    model: extras?.model ?? null,
+    betToPot: extras?.betToPot ?? 0,
+    barrels: extras?.barrels ?? 0,
   };
 }
 

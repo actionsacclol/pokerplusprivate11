@@ -13,6 +13,7 @@ import {
   OPEN_RE,
   PRESET_RE,
   RAISE_RE,
+  SIT_BACK_RE,
 } from './labels';
 import { injectedSource } from './injected';
 
@@ -63,6 +64,15 @@ export interface ActionPlan {
     | 'RAISE'
     | 'ALL-IN'
     | 'OPEN'
+    /**
+     * End a sit-out and rejoin with the chips already on the table.
+     *
+     * Not a game action and not a rebuy: no money crosses into the seat, it only
+     * un-benches a player the client has stopped dealing to. The distinction
+     * matters, because putting money on a table unattended is deliberately not
+     * something this app does.
+     */
+    | 'SIT-BACK'
     | 'DEAL-ACCEPT'
     | 'DEAL-DECLINE'
     /** Answer the client's "are you sure you want to fold?" dialog. */
@@ -144,6 +154,7 @@ export interface ActionPatterns {
   action: string;
   preset: string;
   open: string;
+  sitBack: string;
   dealAccept: string;
   dealDecline: string;
   confirmFold: string;
@@ -227,7 +238,7 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         note('dropped: class reads as a checkbox or toggle');
         continue;
       }
-      if (insideSeat(el) && !OPEN.test(t) && !DEAL_ACCEPT.test(t) && !DEAL_DECLINE.test(t)) {
+      if (insideSeat(el) && !OPEN.test(t) && !SIT_BACK.test(t) && !DEAL_ACCEPT.test(t) && !DEAL_DECLINE.test(t)) {
         note("dropped: sits on a player's seat, so it is a last-action badge rather than a button");
         continue;
       }
@@ -400,6 +411,7 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
   const CALL_ZERO = new RegExp(pat.callZero, 'i');
   const ANY_ACTION = new RegExp(pat.action, 'i');
   const OPEN = new RegExp(pat.open, 'i');
+  const SIT_BACK = new RegExp(pat.sitBack, 'i');
   const DEAL_ACCEPT = new RegExp(pat.dealAccept, 'i');
   const DEAL_DECLINE = new RegExp(pat.dealDecline, 'i');
   const CONFIRM_FOLD = new RegExp(pat.confirmFold, 'i');
@@ -413,10 +425,11 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
       const t = txt(els[i]);
       if (!t || t.length > 24) continue;
       if (PRESET_RE.test(t)) presets.push(t);
-      // The reveal prompt counts as a button on screen even though it is not an
-      // action. When it is the one thing showing, "buttons on screen: none" is
-      // the single most misleading thing a halt could say.
-      else if (ANY_ACTION.test(t) || OPEN.test(t)) available.push(t);
+      // The reveal and sit-out prompts count as buttons on screen even though
+      // neither is an action. When one of them is the only thing showing,
+      // "buttons on screen: none" is the single most misleading thing a halt
+      // could say — and for the sit-out prompt it is the whole diagnosis.
+      else if (ANY_ACTION.test(t) || OPEN.test(t) || SIT_BACK.test(t)) available.push(t);
     }
 
     const fail = (message: string): unknown => ({
@@ -555,6 +568,8 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
     if (plan.action === 'OPEN') {
       // Button-shaped first, then by text. Only this action gets the fallback.
       steps.push({ el: find(OPEN) || findByText(OPEN), label: 'Open', type: 'action' });
+    } else if (plan.action === 'SIT-BACK') {
+      steps.push({ el: find(SIT_BACK) || findByText(SIT_BACK), label: "I'm Back", type: 'action' });
     } else if (plan.action === 'CONFIRM-CHECK' || plan.action === 'CONFIRM-FOLD') {
       const wantCheck = plan.action === 'CONFIRM-CHECK';
       steps.push({
@@ -964,6 +979,7 @@ export function actionSource(plan: ActionPlan): string {
     action: ACTION_RE.source,
     preset: PRESET_RE.source,
     open: OPEN_RE.source,
+    sitBack: SIT_BACK_RE.source,
     dealAccept: DEAL_ACCEPT_RE.source,
     dealDecline: DEAL_DECLINE_RE.source,
     confirmFold: CONFIRM_FOLD_RE.source,

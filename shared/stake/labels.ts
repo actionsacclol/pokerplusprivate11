@@ -68,6 +68,39 @@ export const PRESET_RE =
 export const OPEN_RE = /^(open|show\s*cards?|reveal)$/i;
 
 /**
+ * The client's *inactivity* prompt — "you were inactive", with an "I’m Back"
+ * button that has to be pressed before it will deal to the seat again.
+ *
+ * This is one specific thing, and it is emphatically NOT the player's own "Sit
+ * out" checkbox. The client raises this prompt for reasons nobody chose: a
+ * missed blind, a moment's disconnection, a hand that finished while the tab was
+ * backgrounded. Nothing about the state is self-healing — the clock runs and at
+ * the end of it the seat is gone, which is how a run lost its seat after eleven
+ * minutes on 2026-08-16.
+ *
+ * A deliberate sit-out is the opposite case and must be left alone. So this
+ * pattern covers only the wording that belongs to the prompt. An earlier version
+ * also matched `sit in`, `rejoin` and `return to table`, which are the manual
+ * toggle's controls: with those in, ticking "Sit out" yourself would have had the
+ * loop tick it straight back off. If you sat out, you meant to.
+ *
+ * Not matching a bare "Back" either. Every dialog on the page has one, and a
+ * pattern loose enough to catch it navigates the client out of the table. The
+ * curly apostrophe is what this client renders ("I’m Back"); the straight one is
+ * here because no read path should turn on which quote character a designer
+ * picked.
+ */
+export const SIT_BACK_RE = /^(i\s*[’']?\s*m\s*back|i\s*am\s*back)$/i;
+
+/**
+ * The player's own sit-out toggle, so the loop can tell it apart from the above.
+ *
+ * Read purely to be obeyed: when this is ticked the sit-out is a decision, and
+ * the loop leaves it alone rather than clicking anything.
+ */
+export const SIT_OUT_TOGGLE_RE = /^sit\s*out(\s*next\s*hand)?$/i;
+
+/**
  * The "Deal Option" prompt, offered when the money is in and cards are still to
  * come: run the board once, or split the pot into equal parts and run it
  * several times.

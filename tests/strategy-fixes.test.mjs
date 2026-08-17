@@ -422,3 +422,304 @@ test('intersectRange takes the lower weight and drops the rest', () => {
   assert.equal(both.weights.get('QQ'), 0.3);
   assert.equal(both.weights.get('JJ') ?? 0, 0);
 });
+
+// ── Set-mining against a 3-bet ────────────────────────────────────────────
+//
+// `vsThreeBetCharts` reads two cards and nothing else, so it folded every pair
+// below 99 to every 3-bet at every depth. Two spots in the recorded history
+// were being folded at better than 20:1, where a pocket pair is a clear call.
+// The correction has to be narrow: these pin both the call it now makes and
+// the folds it must keep making.
+
+test('a small pair calls a cheap 3-bet when the stack behind pays for the set', () => {
+  // From 2026-08-16: 4bb to call, 102.5bb behind. 25:1 on a hand that flops a
+  // set one time in eight and a half.
+  const d = decide(
+    spot({
+      hero: c('4d 4c'),
+      potBB: 32.5,
+      toCallBB: 4,
+      effectiveStackBB: 102.5,
+      heroStackBB: 102.5,
+      position: 'CO',
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+      committedBB: 4.5,
+    }),
+  );
+  assert.equal(d.action, 'CALL', d.reasons.join(' | '));
+  assert.match(d.reasons.join(' '), /set-mining odds/);
+});
+
+test('the same pair still folds when the 3-bet is a jam', () => {
+  // The 77 from the screenshot: 95.5bb to call with 88bb behind. There is no
+  // set to mine for when the money is already all in — this is the fold the
+  // chart was right about, and the new rule must not reach it.
+  const d = decide(
+    spot({
+      hero: c('7s 7c'),
+      potBB: 114,
+      toCallBB: 95.5,
+      effectiveStackBB: 88,
+      heroStackBB: 88,
+      position: 'CO',
+      villainPosition: 'HJ',
+      villains: 3,
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+      committedBB: 4.5,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+test('a mid-priced 3-bet is still a fold — 18:1 is the line, not "cheap enough"', () => {
+  // 9.6bb to call with 97.7bb behind is 9:1. Real money, no set-mining price;
+  // the recorded history has several of these and they must stay folds.
+  const d = decide(
+    spot({
+      hero: c('4d 4c'),
+      potBB: 30.5,
+      toCallBB: 9.6,
+      effectiveStackBB: 97.7,
+      heroStackBB: 97.7,
+      position: 'CO',
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+      committedBB: 4.5,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+test('set-mining needs a stack worth winning, not just a good ratio', () => {
+  // 1bb to call at 24:1, but only 24bb behind. Stacking someone for 24bb does
+  // not pay for the seven and a half times the set never arrives.
+  const d = decide(
+    spot({
+      hero: c('4d 4c'),
+      potBB: 8,
+      toCallBB: 1,
+      effectiveStackBB: 24,
+      heroStackBB: 24,
+      position: 'CO',
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+      committedBB: 2,
+    }),
+  );
+  assert.notEqual(d.action, 'CALL', d.reasons.join(' | '));
+});
+
+test('an unpaired hand gets no set-mining discount at any price', () => {
+  // The rule is about flopping a set. J6o at 25:1 is still a fold.
+  const d = decide(
+    spot({
+      hero: c('Js 6d'),
+      potBB: 32.5,
+      toCallBB: 4,
+      effectiveStackBB: 102.5,
+      heroStackBB: 102.5,
+      position: 'CO',
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+      committedBB: 4.5,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+// ── The donk margin was being charged to value hands ──────────────────────
+//
+// The bet-vs-check race requires a bet to beat checking by a margin, and the
+// margin is priced for a bet that needs folds: 6% of pot for donking into the
+// raiser's range, 3% per extra opponent. None of that applies when hero beats
+// the range that calls — a caller who is behind is the point of the bet.
+//
+// Charged anyway, it checked 80 of 581 recorded free-bet spots while holding
+// better than 55% equity, sets and made straights among them.
+
+test('a made straight on the river is bet, not checked into a 132bb pot', () => {
+  // Verbatim from 2026-08-08: the engine scored betting 137.56bb against
+  // 126.73bb for checking, printed that in its own reason string, and checked
+  // anyway because the 10.8bb edge missed an 11.9bb margin.
+  const d = decide(
+    spot({
+      hero: c('8h 8c'),
+      board: c('7h Ac 6s 5s 9h'),
+      potBB: 132.5,
+      toCallBB: 0,
+      heroStackBB: 52.9,
+      effectiveStackBB: 21.3,
+      position: 'BTN',
+      seats: 2,
+      villains: 1,
+      villainPosition: 'BB',
+      heroWasAggressor: false,
+    }),
+  );
+  assert.ok(d.action === 'BET' || d.action === 'ALL-IN', `expected a value bet, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('a flopped set out of position is bet without the initiative', () => {
+  // Quad-ish board, 92.6% equity, and the donk penalty checked it.
+  const d = decide(
+    spot({
+      hero: c('Qs Jd'),
+      board: c('2h Qh Qd'),
+      potBB: 2,
+      toCallBB: 0,
+      heroStackBB: 78.5,
+      effectiveStackBB: 74,
+      position: 'BB',
+      seats: 2,
+      villains: 1,
+      villainPosition: 'BTN',
+      heroWasAggressor: false,
+    }),
+  );
+  assert.ok(d.action === 'BET' || d.action === 'ALL-IN', `expected a value bet, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('waiving the penalty never raises the bar for a value hand that has the initiative', () => {
+  // The bug in the first attempt at this fix: substituting the style margin
+  // outright charged 3% of pot where the old rule charged 1%, and turned two
+  // recorded value bets into checks. The margin must only ever fall.
+  const withInitiative = decide(
+    spot({
+      hero: c('Ah Kd'),
+      board: c('Ks 7c 2d'),
+      potBB: 56.5,
+      toCallBB: 0,
+      heroStackBB: 100,
+      effectiveStackBB: 17,
+      position: 'CO',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'BB',
+      heroWasAggressor: true,
+      villainCalledPreflop: true,
+    }),
+  );
+  assert.notEqual(withInitiative.action, 'CHECK', withInitiative.reasons.join(' | '));
+});
+
+test('air with no initiative still checks — the penalty is only waived for value', () => {
+  // The donk penalty exists for a reason and must survive. King-high into the
+  // preflop raiser on their board is the bet this is meant to stop.
+  const d = decide(
+    spot({
+      hero: c('Kh 4c'),
+      board: c('Ad Qs 9h'),
+      potBB: 12,
+      toCallBB: 0,
+      position: 'BB',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'CO',
+      heroWasAggressor: false,
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.equal(d.action, 'CHECK', d.reasons.join(' | '));
+});
+
+// ── The 2026-08-17 swarm round: size-aware ranges + calldown discipline ───
+
+test('a limp-raise to seven times the pot is not priced as an opening range', () => {
+  // The recorded catastrophe: 54s in the BB called 37bb into a 42bb pot
+  // against a limp-raise, because the villain model priced the raise as "the
+  // opening range" regardless of size. The size-narrowed range plus the
+  // chart-CALL backstop folds it.
+  const d = decide(
+    spot({
+      hero: c('5c 4c'),
+      potBB: 42,
+      toCallBB: 37,
+      heroStackBB: 95,
+      effectiveStackBB: 95,
+      position: 'BB',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'UTG',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      committedBB: 1,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+test('an ordinary open keeps its ordinary range — the size model must not reach it', () => {
+  // A 2.5bb open is ~0.6x pot: below every anchor. Suited broadway defends
+  // in the BB exactly as before.
+  const d = decide(
+    spot({
+      hero: c('Kh Qh'),
+      potBB: 4,
+      toCallBB: 1.5,
+      position: 'BB',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'BTN',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+      committedBB: 1,
+    }),
+  );
+  assert.notEqual(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+test('a bluff-catcher pays off a third barrel only if it beats some value', () => {
+  // Second pair, no draw, facing a third barrel at half pot. Against the
+  // value-only slice of a triple-barrel range this wins almost never — the
+  // call was funded entirely by modelled bluffs, and the gate folds it.
+  const d = decide(
+    spot({
+      hero: c('9h 8d'),
+      board: c('Kc 9s 2h 7c 3d'),
+      potBB: 60,
+      toCallBB: 30,
+      heroStackBB: 120,
+      effectiveStackBB: 120,
+      position: 'BB',
+      seats: 4,
+      villains: 1,
+      villainPosition: 'BTN',
+      villainCalledPreflop: true,
+      villainAggression: 1,
+      villainBarrels: 3,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', d.reasons.join(' | '));
+});
+
+test('the 3-bet charts are value-only now — no more dead bluffs into a 25% fold rate', () => {
+  // A5s was the flagship 3-bet bluff. Against a pool that folds to 3-bets
+  // 22-27% of the time it is dead money; it flats or folds, but never 3-bets
+  // at meaningful frequency.
+  const d = decide(
+    spot({
+      hero: c('Ah 5h'),
+      potBB: 4,
+      toCallBB: 2.5,
+      position: 'BTN',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.notEqual(d.action, 'RAISE', `A5s must not 3-bet this pool (got ${d.action}: ${d.reasons.join(' | ')})`);
+});

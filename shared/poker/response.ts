@@ -116,6 +116,43 @@ export interface BettingRangeInput {
    * so callers that do not care are unaffected.
    */
   tightness?: number;
+  /**
+   * What this costs hero as a share of the effective stack.
+   *
+   * Only consulted for raises, and only above half a stack. Pot fraction alone
+   * cannot tell a 20bb turn raise from a 110bb one into the same pot, and the
+   * difference is the whole hand: the pool raises most of a stack with made
+   * hands and close to nothing else. Defaults to 0, so callers that do not pass
+   * it keep the previous behaviour exactly.
+   */
+  stackFraction?: number;
+  /**
+   * Postflop streets villain has bet into hero this hand, this one included.
+   *
+   * Each additional barrel is another filter their range has passed through:
+   * the hands that bet the flop, then kept betting the turn, then bet the river
+   * again are a fraction of the hands that bet the flop. Pricing the third
+   * barrel against the same width as the first is what let hero call down
+   * three streets out of position holding a bluff-catcher — 2.8% of hands and
+   * 60% of the losses across the two clean exports. Defaults to 0 (unknown),
+   * which leaves the previous single-street behaviour untouched.
+   */
+  barrels?: number;
+  /**
+   * Players the bet was made into, hero included. A bet into a crowd is made
+   * by a tighter range — every extra player is another chance someone has
+   * connected — and its bluffs collapse fastest of all: bluffing two players
+   * needs both to fold. Defaults to 1 (heads-up), which changes nothing.
+   */
+  villains?: number;
+  /**
+   * Build only the value half of the range — no bluff slice at all.
+   *
+   * The bluff-catcher barrel gate asks “what do I beat if this is never a
+   * bluff?”, and answering it against a range with bluffs in it is answering
+   * a different question.
+   */
+  valueOnly?: boolean;
 }
 
 /**
@@ -127,7 +164,11 @@ export interface BettingRangeInput {
  */
 function valueFraction(betToPot: number, streetsToCome: number): number {
   const base = 0.34 - 0.16 * Math.min(betToPot, 2);
-  const widened = base * (1 + 0.55 * Math.min(streetsToCome, 2));
+  // Capped: the uncapped flop multiplier (2.1x) said a flop bettor holds twice
+  // the range a turn bettor does, and the measured pool's flop bets are not
+  // half as honest as its turn bets — they are nearly as value-heavy. The cap
+  // is most of why flop calldowns started against ranges too wide to fold.
+  const widened = base * Math.min(1.55, 1 + 0.55 * Math.min(streetsToCome, 2));
   return Math.max(0.06, Math.min(0.7, widened));
 }
 
@@ -157,8 +198,46 @@ export function bettingRange(input: BettingRangeInput): ExpandedRange | null {
   // A raise concentrates the value range: raising `s` reads like betting
   // roughly 1.7·s. Applied as a factor rather than remapping the size so the
   // bluff ratio below still keys on the actual price hero is being asked.
-  const raiseSqueeze = input.raise ? 0.6 : 1;
-  const valueTarget = total * Math.min(0.95, (valueFraction(betToPot, streetsToCome) * raiseSqueeze) / tightness);
+  //
+  // Scaled by size, because one factor for every raise was not enough. A flat
+  // 0.6 priced a min-raise and a near-stack turn raise identically, and the
+  // near-stack end is where the buy-ins go: a J-high flush called 109.5bb at a
+  // modelled 82% on a three-spade board, and top pair called 86bb at 58.8%,
+  // because "the top 22% of their range" is a bucket wide enough to hold a
+  // pile of hands hero beats while the hands that actually raise are the top
+  // few per cent.
+  // A raise that also asks for most of hero's stack narrows harder again. Both
+  // hands above slipped under the `jam` flag — at 84% and 56% of the stack — and
+  // were priced against a fifth of villain's holdings while villain was putting
+  // nearly everything in. Bets are untouched: this pool bets big with plenty,
+  // and it is raising most of a stack that it almost never does light.
+  const sizeSqueeze = betToPot >= 1 ? 0.3 : betToPot >= 0.5 ? 0.45 : 0.6;
+  const stackSqueeze = (input.stackFraction ?? 0) >= 0.5 ? 0.6 : 1;
+  const raiseSqueeze = input.raise ? sizeSqueeze * stackSqueeze : 1;
+  // Each barrel after the first is another filter the range has been through.
+  // A player who bets the flop holds roughly what the size says; one who then
+  // bets the turn is a subset of that, and one who bets the river again is a
+  // subset of *that*. Pricing every barrel at the first barrel's width is what
+  // let hero check-call three streets out of position with a bluff-catcher.
+  //
+  // Deliberately gentler than the raise squeeze, and this pool is the reason
+  // both ways: it under-c-bets (38% when able, against a 55-70% norm), so a bet
+  // here says more than it would elsewhere — but it also barrels rarely enough
+  // that a triple is close to a value hand every time it happens.
+  const barrelSqueeze = (input.barrels ?? 0) >= 3 ? 0.5 : (input.barrels ?? 0) === 2 ? 0.7 : 1;
+  // Betting into a crowd is a tighter statement per player left in — but only
+  // once the bet is a statement. Small and half-pot stabs multiway are
+  // position bets and protection bets, made wide by everybody; the measured
+  // calldown disasters are all above that. So the crowd factors ramp in from
+  // half pot to full pot and leave the small-stab region exactly as it was:
+  // applied flat, they folded recorded hands the corpus says were calls (JJ
+  // getting 6:1 on a 20%-pot stab; aces-up on a 20%-pot river).
+  const crowdShare = Math.max(0, (input.villains ?? 1) - 1);
+  const crowdRamp = Math.max(0, Math.min(1, (betToPot - 0.5) / 0.5));
+  const crowdSqueeze = Math.pow(1 - crowdRamp * 0.2, crowdShare);
+  const valueTarget =
+    total *
+    Math.min(0.95, (valueFraction(betToPot, streetsToCome) * raiseSqueeze * barrelSqueeze * crowdSqueeze) / tightness);
   // The classic indifference ratio: against a bet of `s` times the pot, a
   // balanced bettor shows up with s/(1+2s) bluffs, which is half as many
   // bluffs as value hands at pot size.
@@ -171,9 +250,25 @@ export function bettingRange(input: BettingRangeInput): ExpandedRange | null {
   // no bluffs at all. River calls facing big bets ran 4-13 for -239bb on
   // phantom bluffs; the discount takes most of them out of the model.
   const s = Math.max(0.05, betToPot);
-  const sizeDiscount = betToPot >= 1.5 ? 0.25 : betToPot >= 0.75 ? 0.45 : 1;
+  // Continuous, not tiered. The old cliff (full credit below 0.75 pot, 0.45
+  // above it) gave a 74%-pot barrel a full complement of theoretical bluffs
+  // and a 76%-pot barrel less than half of one — and the pool's favourite
+  // big-but-not-pot sizing sat exactly on the generous side of the line.
+  // 1.25 − 1.1·betToPot passes through the old anchors (≈0.42 at 0.75 pot,
+  // floor 0.25 by 0.9 pot) without the cliff.
+  let sizeDiscount = Math.max(0.25, Math.min(1, 1.25 - 1.1 * betToPot));
+  // A second and third barrel are bluffs a much smaller share of the time —
+  // the barreller had two chances to give up and took neither.
+  if ((input.barrels ?? 0) >= 2) sizeDiscount *= 0.6;
   const bluffDiscount = input.jam || input.raise ? Math.min(sizeDiscount, 0.3) : sizeDiscount;
-  const bluffTarget = valueTarget * (s / (1 + s)) * bluffDiscount;
+  // Bluffing a crowd needs everyone to fold; the pool barely tries. Ramped
+  // with size for the same reason as the value squeeze above.
+  const crowdBluff = Math.pow(1 - crowdRamp * 0.5, crowdShare);
+  let bluffTarget = valueTarget * (s / (1 + s)) * bluffDiscount * crowdBluff;
+  // Triple barrels in this pool are value nearly every time they happen: cap
+  // the modelled bluff share of the range at ~10%.
+  if ((input.barrels ?? 0) >= 3) bluffTarget = Math.min(bluffTarget, valueTarget / 9);
+  if (input.valueOnly) bluffTarget = 0;
 
   const combos: Combo[] = [];
   const weights: number[] = [];

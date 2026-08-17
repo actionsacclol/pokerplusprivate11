@@ -25,7 +25,7 @@ import { assignPositions, type Position } from '@shared/poker/charts';
 import { actionSource, idleSource, type ActionOutcome, type ActionPlan, type IdleOutcome } from '@shared/stake/actions';
 import type { ActionHumanize } from '@shared/poker/humanize';
 import { FOLD_RE, TABLE_URL_SIGNATURE } from '@shared/stake/labels';
-import { readPot, readPrice } from '@shared/stake/price';
+import { readBlinds, readPot, readPrice } from '@shared/stake/price';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
 import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
 import * as book from './cardBook';
@@ -409,6 +409,35 @@ export async function clickOpen(human: ActionHumanize | null = null): Promise<bo
 }
 
 /**
+ * End a sit-out, with the chips already in front of you.
+ *
+ * Not a rebuy. No money crosses into the seat — this only tells the client to
+ * start dealing to a player it had benched, which it does for reasons the player
+ * never chose: a missed blind, a moment's disconnection, a hand that ended while
+ * the tab was in the background. Left alone the state does not resolve; the
+ * sit-out clock runs and the seat is taken away, which is what happened on
+ * 2026-08-16 after a bust went unnoticed for eleven minutes.
+ *
+ * Buying back in is deliberately still a human decision.
+ */
+export async function clickSitBack(human: ActionHumanize | null = null): Promise<boolean> {
+  if (!session?.connected || !frame) return false;
+
+  const result = await act({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human });
+
+  if (result.ok) {
+    logger.warn("[stake] clicked the client's sit-out prompt to rejoin the table");
+    // The client redraws the seat and deals on its own clock; reading straight
+    // back gets the bench state again and invites a second click.
+    await new Promise((r) => setTimeout(r, 800));
+  } else {
+    logger.info(`[stake] could not click the sit-out prompt — ${result.message}`);
+    for (const line of result.probe) logger.info(`[stake]   candidate ${line}`);
+  }
+  return result.ok;
+}
+
+/**
  * Take an action at the table.
  *
  * `plan.dryRun` resolves the buttons and reports the sequence without clicking
@@ -472,8 +501,12 @@ export async function read(heroUsername: string): Promise<DomTable> {
   const warnings: string[] = [];
   let blocking: string | null = null;
 
-  const bigBlind = num(raw.bigBlind);
-  const smallBlind = num(raw.smallBlind);
+  // Believed only as a pair, and only when the pair looks like a stake — the
+  // page-side scan can return a confident number off the wrong element, and
+  // `bigBlind = 1` against a real 0.02 table is how ten sessions ended.
+  const stake = readBlinds(raw.smallBlind ?? null, raw.bigBlind ?? null);
+  const bigBlind = stake ? stake.bigBlind : 0;
+  const smallBlind = stake ? stake.smallBlind : 0;
   // Everything the client prints is in table currency. The engine works in big
   // blinds and nothing else, because that is the only unit in which "raise to
   // 2.4" means the same thing at every stake.
@@ -768,6 +801,10 @@ export async function read(heroUsername: string): Promise<DomTable> {
     // bust downstream. Say plainly whether the client printed a number, so the
     // stack guard can refuse to bank a zero it never actually read.
     heroStackReadable: typeof rawHero?.stack === 'number' && Number.isFinite(rawHero.stack),
+    // Hero is out of this hand. Load-bearing for the loss ceiling: once hero has
+    // folded, the pot keeps growing on other players' money and stops bounding
+    // hero's loss at all.
+    heroFolded: !!heroSeat?.folded,
     smallBlind,
     bigBlind,
     chipsPerBB,
@@ -781,6 +818,8 @@ export async function read(heroUsername: string): Promise<DomTable> {
         : null,
     confirmFold: raw.confirmFold ? { canCheck: !!raw.confirmFold.canCheck } : null,
     openButton: raw.openButton ? { x: Math.round(raw.openButton.x), y: Math.round(raw.openButton.y) } : null,
+    sittingOut: !!raw.sitBackButton,
+    sitOutRequested: !!raw.sitOutRequested,
     // Only the ones nothing claimed. An assigned candidate is just a bet that
     // worked, and recording those on every frame would double the file for no
     // diagnostic value.

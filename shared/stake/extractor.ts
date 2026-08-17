@@ -1,5 +1,14 @@
 /// <reference lib="dom" />
-import { ACTION_RE, CONFIRM_FOLD_RE, DEAL_ACCEPT_RE, DEAL_DECLINE_RE, OPEN_RE, PRESET_RE } from './labels';
+import {
+  ACTION_RE,
+  CONFIRM_FOLD_RE,
+  DEAL_ACCEPT_RE,
+  DEAL_DECLINE_RE,
+  OPEN_RE,
+  PRESET_RE,
+  SIT_BACK_RE,
+  SIT_OUT_TOGGLE_RE,
+} from './labels';
 import { injectedSource } from './injected';
 
 /**
@@ -86,6 +95,23 @@ export interface RawTable {
   betInput: (RawButton & { min: number | null; max: number | null }) | null;
   /** The client's own reveal prompt, when it is showing one. */
   openButton: RawButton | null;
+  /**
+   * The client's way back in from a sit-out, when it is offering one.
+   *
+   * Its presence is the sit-out state: this client shows no other marker for
+   * "you are seated but not being dealt to", and the seat itself reads exactly
+   * as it does between hands. Without this the loop cannot tell a quiet table
+   * from a table it has been benched at, and the sit-out clock runs out.
+   */
+  sitBackButton: RawButton | null;
+  /**
+   * True when the player's own "Sit out" toggle reads as ticked.
+   *
+   * The opposite case to `sitBackButton`, and the reason both exist: one is the
+   * client benching you, the other is you deciding to sit out. Only the first is
+   * the loop's to undo.
+   */
+  sitOutRequested: boolean;
   /**
    * The "Deal Option" prompt's answers, when it is up.
    *
@@ -285,6 +311,8 @@ export interface LabelPatterns {
   action: string;
   preset: string;
   open: string;
+  sitBack: string;
+  sitOutToggle: string;
   dealAccept: string;
   dealDecline: string;
   confirmFold: string;
@@ -300,6 +328,8 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
   const ACTION_RE = new RegExp(pat.action, 'i');
   const PRESET = new RegExp(pat.preset, 'i');
   const OPEN_RE = new RegExp(pat.open, 'i');
+  const SIT_BACK = new RegExp(pat.sitBack, 'i');
+  const SIT_OUT_TOGGLE = new RegExp(pat.sitOutToggle, 'i');
   const DEAL_ACCEPT = new RegExp(pat.dealAccept, 'i');
   const DEAL_DECLINE = new RegExp(pat.dealDecline, 'i');
   const CONFIRM_FOLD = new RegExp(pat.confirmFold, 'i');
@@ -587,19 +617,40 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       }
     }
 
-    const values = Array.prototype.slice.call(document.querySelectorAll('.value')) as Element[];
-    for (let i = 0; i < values.length; i++) {
-      const t = txt(values[i]);
-      const m = /^([0-9]+(?:\.[0-9]+)?)\s*\/\s*([0-9]+(?:\.[0-9]+)?)$/.exec(t);
-      if (m) {
-        const sb = parseFloat(m[1]);
-        const bb = parseFloat(m[2]);
-        if (isFinite(sb) && isFinite(bb) && bb > sb) {
-          small = sb;
-          big = bb;
-        }
-      }
+    // A stake is only believed when it is shaped like a stake, and only from
+    // the first element that says so. The old rule scanned every `.value` for
+    // "n/n", kept the LAST match, and guarded it with `bb > sb` alone — which
+    // `sb = 0` satisfies. Any unrelated counter further down the DOM ("0/1")
+    // therefore overwrote the real blinds with `bigBlind = 1`, the mid-session
+    // stake guard read that as 0.02 → 1, and the run halted. Ten of one user's
+    // sessions died that way on 2026-08-16, two of them while ahead.
+    //
+    // So: anchor on the blinds' own `.title` exactly as the pot above does, and
+    // fall back to the FIRST value that could be a real stake — small blind
+    // above zero, big blind above it, and the ratio between them one a poker
+    // room actually spreads.
+    const BLINDS_RE = /^([0-9]+(?:\.[0-9]+)?)\s*\/\s*([0-9]+(?:\.[0-9]+)?)$/;
+    const readBlinds = (el: Element | null): boolean => {
+      const m = el ? BLINDS_RE.exec(txt(el)) : null;
+      if (!m) return false;
+      const sb = parseFloat(m[1]);
+      const bb = parseFloat(m[2]);
+      if (!isFinite(sb) || !isFinite(bb)) return false;
+      if (!(sb > 0) || !(bb > sb)) return false;
+      if (bb / sb < 1.5 || bb / sb > 3) return false;
+      small = sb;
+      big = bb;
+      return true;
+    };
+
+    for (let i = 0; i < titles.length && big === null; i++) {
+      if (!/blind/i.test(txt(titles[i]))) continue;
+      const holder = titles[i].parentElement;
+      readBlinds(holder ? holder.querySelector('.value') : null);
     }
+
+    const values = Array.prototype.slice.call(document.querySelectorAll('.value')) as Element[];
+    for (let i = 0; i < values.length && big === null; i++) readBlinds(values[i]);
 
     const sidePots = Array.prototype.slice.call(document.querySelectorAll('.r-side-pot-component')) as Element[];
     for (let i = 0; i < sidePots.length; i++) {
@@ -618,6 +669,7 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
     const buttons: unknown[] = [];
     const presets: unknown[] = [];
     let openButton: unknown = null;
+    let sitBackButton: unknown = null;
     let dealAccept: unknown = null;
     let dealDecline: unknown = null;
 
@@ -635,7 +687,10 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
 
       const cls = String(el.className || '');
       if (/checkbox|toggle|switch/i.test(cls)) continue;
-      if (insideSeat(el) && !OPEN_RE.test(t)) continue;
+      // The sit-out prompt is exempt for the same reason the reveal prompt is:
+      // it is drawn over hero's own seat, and dropping everything inside a seat
+      // as a last-action badge would drop the one control that ends the sit-out.
+      if (insideSeat(el) && !OPEN_RE.test(t) && !SIT_BACK.test(t)) continue;
 
       const b = box(el);
       const rec = {
@@ -649,6 +704,14 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
 
       if (OPEN_RE.test(t)) {
         if (!openButton) openButton = rec;
+        continue;
+      }
+      // Kept whether or not it reads as enabled. The caller has to be able to
+      // tell "sitting out, and here is the way back" from "sitting out, and the
+      // client is not offering one yet" — collapsing those into one absence is
+      // how a benched run looks identical to a quiet one.
+      if (SIT_BACK.test(t)) {
+        if (!sitBackButton) sitBackButton = rec;
         continue;
       }
       // The deal prompt's answers. Kept out of the action bar: they are not
@@ -667,6 +730,44 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
         continue;
       }
       if (ACTION_RE.test(t)) buttons.push(rec);
+    }
+
+    // ── The player's own sit-out toggle ───────────────────────────────────
+    //
+    // Read, never clicked. A ticked "Sit out" is a person deciding to sit out,
+    // which is the one sit-out the loop has no business ending: the inactivity
+    // prompt is something the client did to you, this is something you did on
+    // purpose, and they are only superficially the same state.
+    //
+    // Every uncertainty here resolves toward "leave it alone". A false positive
+    // costs one manual click of the client's own prompt; a false negative would
+    // have the loop un-tick a decision the player made, which is the failure
+    // worth avoiding. That is why `active` counts as ticked, and why an
+    // unreadable toggle beside the right wording is still treated as ticked.
+    let sitOutRequested = false;
+    const readsChecked = (el: Element): boolean => {
+      if ((el as HTMLInputElement).checked === true) return true;
+      if (el.getAttribute && el.getAttribute('aria-checked') === 'true') return true;
+      return /(^|[\s_-])(checked|selected|active|on)([\s_-]|$)/i.test(String(el.className || ''));
+    };
+    const toggleEls = Array.prototype.slice.call(
+      document.querySelectorAll(
+        'input[type="checkbox"], [class*="checkbox"], [class*="toggle"], [class*="switch"], [role="checkbox"]',
+      ),
+    ) as Element[];
+    for (let i = 0; i < toggleEls.length && !sitOutRequested; i++) {
+      const el = toggleEls[i];
+      if (!visible(el)) continue;
+      // A bare <input> carries no text of its own — the wording is in whatever
+      // wraps it, so walk out a few levels looking for a label short enough to
+      // be one.
+      let label = txt(el);
+      for (let n: Element | null = el.parentElement, up = 0; !SIT_OUT_TOGGLE.test(label) && n && up < 3; n = n.parentElement, up++) {
+        const s = txt(n);
+        if (s && s.length <= 24) label = s;
+      }
+      if (!SIT_OUT_TOGGLE.test(label)) continue;
+      if (readsChecked(el)) sitOutRequested = true;
     }
 
     // The fold confirmation, found by its question rather than its buttons.
@@ -825,7 +926,18 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
     }
     // Fall back to the only seat holding readable hole cards — hero is the
     // one player whose cards the client actually renders face up.
-    if (heroIndex < 0) {
+    //
+    // Only when no name was configured. With a name, "not found" does not mean
+    // "look harder", it means hero is not at this table any more — and the
+    // fallback then hands the hero flag to whichever opponent's cards happen to
+    // be face up, which at showdown is somebody. On 2026-08-16 a run was removed
+    // from its table for sitting out, and the flag walked onto three different
+    // opponents over the next five minutes: 231.5bb of their chips was booked as
+    // hero top-ups, and the session's stack reads swung 220 → 84 → 297 with
+    // nothing but the guards to say so. A wrong hero is worse than no hero,
+    // because every number downstream is still computed and none of them is
+    // about hero.
+    if (heroIndex < 0 && !target) {
       for (let i = 0; i < seats.length; i++) {
         const s = seats[i] as { cards: string[] };
         if (s.cards.length === 2) {
@@ -859,6 +971,8 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       presets: presets,
       betInput: betInput,
       openButton: openButton,
+      sitBackButton: sitBackButton,
+      sitOutRequested: sitOutRequested,
       dealAccept: dealAccept,
       dealDecline: dealDecline,
       confirmFold: confirmFold,
@@ -885,6 +999,8 @@ export function extractorSource(heroName: string): string {
     action: ACTION_RE.source,
     preset: PRESET_RE.source,
     open: OPEN_RE.source,
+    sitBack: SIT_BACK_RE.source,
+    sitOutToggle: SIT_OUT_TOGGLE_RE.source,
     dealAccept: DEAL_ACCEPT_RE.source,
     dealDecline: DEAL_DECLINE_RE.source,
     confirmFold: CONFIRM_FOLD_RE.source,

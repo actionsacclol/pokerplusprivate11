@@ -886,6 +886,74 @@ test('the Open prompt is clicked even though it is not an action button', async 
   }
 });
 
+// ── The sit-out prompt ────────────────────────────────────────────────────
+//
+// The 2026-08-16 run busted, the client benched it, and nothing in the app
+// could either see the prompt or press it. Eleven minutes later the sit-out
+// clock took the seat. These pin the click — and, just as hard, pin what it
+// must never press instead, because the buy-in panel is rendered right beside
+// it and every button on that panel spends money.
+
+test('the sit-out prompt is clicked, apostrophe and all', async () => {
+  // "I’m Back" with the curly apostrophe, exactly as the live probe logged it
+  // among `div.panel.button.SimpleButton` controls.
+  const back = fakeElement('div', 'I’m Back', { className: 'panel button SimpleButton' });
+  const restore = installDom({ buttons: [back] });
+  try {
+    const out = await run({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(back.clicks, 1);
+  } finally {
+    restore();
+  }
+});
+
+test('sitting back in never touches the buy-in panel beside it', async () => {
+  // Rejoining spends nothing; every one of these does. The whole reason the
+  // click is safe to make unattended is that it cannot become a deposit.
+  const back = fakeElement('div', 'I’m Back', { className: 'panel button SimpleButton' });
+  const money = ['Min', '60BB', '80BB', 'Max', 'Ok', 'Auto Buy-In'].map((label) =>
+    fakeElement('div', label, { className: 'panel button SimpleButton' }),
+  );
+  const restore = installDom({ buttons: [...money, back] });
+  try {
+    const out = await run({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(back.clicks, 1);
+    for (const el of money) assert.equal(el.clicks, 0, `${el.textContent} must never be clicked`);
+  } finally {
+    restore();
+  }
+});
+
+test('with no sit-out prompt up, rejoining clicks nothing at all', async () => {
+  // A "Back" that is navigation, not a rejoin. Pressing it leaves the table.
+  const nav = fakeElement('div', 'Back', { className: 'r-button' });
+  const restore = installDom({ buttons: [nav] });
+  try {
+    const out = await run({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human: FAST });
+    assert.equal(out.ok, false);
+    assert.equal(nav.clicks, 0, 'a navigation Back must never be mistaken for the rejoin prompt');
+  } finally {
+    restore();
+  }
+});
+
+test('the sit-out prompt is exempt from the seat filter, like the reveal prompt', async () => {
+  // Drawn over hero's own seat. Without the exemption it is dropped as a
+  // last-action badge — the same filter that once hid the reveal prompt.
+  const back = fakeElement('div', 'I’m Back', { className: 'r-button' });
+  const seat = fakeSeat([back]);
+  const restore = installDom({ buttons: [seat, back] });
+  try {
+    const out = await run({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human: FAST });
+    assert.equal(out.ok, true, out.message);
+    assert.equal(back.clicks, 1);
+  } finally {
+    restore();
+  }
+});
+
 test('the prompt is found on this client\'s own button classes', async () => {
   // The regression that made the whole loop look broken. `clickOpen` carried an
   // inlined copy of the button selector that only knew `button, .button,

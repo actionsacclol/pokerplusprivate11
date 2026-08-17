@@ -11,7 +11,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readPot, readPrice } from './.build/stake-price.mjs';
+import { readBlinds, readPot, readPrice } from './.build/stake-price.mjs';
 
 /** The action bar as the extractor hands it over. */
 const bar = (...labels) => labels.map((label) => ({ label, disabled: false }));
@@ -136,4 +136,39 @@ test('a price is never negative, however the chips read', () => {
   // owes nothing rather than owing a negative amount.
   const p = readPrice({ buttons: [], ours: false, maxBet: 1, heroBet: 4 });
   assert.equal(p.toCall, 0);
+});
+
+// ── The stake ─────────────────────────────────────────────────────────────
+//
+// A blind pair is believed as a pair or not at all. The page-side scan used to
+// keep the last `.value` shaped like "n/n" with only `bb > sb` guarding it, so a
+// stray "0/1" produced bigBlind = 1 on a 0.02 table — and the mid-session stake
+// guard read that as a stake change and ended the run. Ten sessions, ~280 hands,
+// two of them while ahead.
+
+test('a real stake reads as itself', () => {
+  assert.deepEqual(readBlinds(0.01, 0.02), { smallBlind: 0.01, bigBlind: 0.02 });
+  assert.deepEqual(readBlinds(0.05, 0.1), { smallBlind: 0.05, bigBlind: 0.1 });
+  assert.deepEqual(readBlinds(1, 2), { smallBlind: 1, bigBlind: 2 });
+  // Rooms do spread 2.5x, so the ratio window has to reach it.
+  assert.deepEqual(readBlinds(0.02, 0.05), { smallBlind: 0.02, bigBlind: 0.05 });
+});
+
+test('the "0/1" element that ended ten sessions is refused', () => {
+  assert.equal(readBlinds(0, 1), null, 'a zero small blind is not a small blind');
+});
+
+test('a counter that happens to look like a stake is refused', () => {
+  assert.equal(readBlinds(5, 6), null, 'a 5/6 seat counter is not a 1.2x stake');
+  assert.equal(readBlinds(1, 9), null, 'a 1/9 ratio is not a stake anybody spreads');
+  assert.equal(readBlinds(2, 2), null, 'the big blind is bigger than the small one');
+  assert.equal(readBlinds(3, 1), null, 'and never smaller');
+});
+
+test('a blind that was never printed stays unread', () => {
+  assert.equal(readBlinds(null, null), null);
+  assert.equal(readBlinds(0.01, null), null, 'half a pair is not a stake');
+  assert.equal(readBlinds(null, 0.02), null);
+  assert.equal(readBlinds(NaN, 0.02), null);
+  assert.equal(readBlinds(-0.01, 0.02), null);
 });

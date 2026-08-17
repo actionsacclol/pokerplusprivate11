@@ -197,6 +197,17 @@ export interface DomTable {
    * Nothing may treat a stack of zero as real unless this is true.
    */
   heroStackReadable: boolean;
+  /**
+   * Hero has folded and is out of this hand.
+   *
+   * The loss ceiling depends on it. While hero is in the hand the pot bounds
+   * what hero can lose, because every chip hero has risked is in it — but the
+   * moment hero folds, the pot goes on growing on *other* players' money and
+   * bounds nothing. A CrapsCruz713 export on 2026-08-16 still booked -96.5bb
+   * and -128bb on hands whose only action was a preflop fold, because the pot
+   * those hands reached was large enough to let the phantom bust through.
+   */
+  heroFolded: boolean;
   smallBlind: number;
   bigBlind: number;
   /** Table currency per big blind; every *BB field above is already divided. */
@@ -222,6 +233,22 @@ export interface DomTable {
    */
   hasBetInput: boolean;
   openButton: ScreenPoint | null;
+  /**
+   * True when the client is offering a way back in from a sit-out.
+   *
+   * This is the only marker there is for "seated, but not being dealt to": the
+   * seat itself looks exactly as it does between hands, so a loop without this
+   * flag cannot distinguish being benched from waiting, and simply waits until
+   * the client takes the seat away.
+   */
+  sittingOut: boolean;
+  /**
+   * True when the player has ticked the client's own "Sit out" box.
+   *
+   * Distinct from `sittingOut`, and the loop treats them oppositely: a bench the
+   * client imposed is undone, a sit-out the player asked for is obeyed.
+   */
+  sitOutRequested: boolean;
   /**
    * The "Deal Option" prompt's answers, when the client is showing it.
    *
@@ -368,6 +395,10 @@ export type AutopilotStopKind =
   | 'action-failed'
   | 'blocked-player'
   | 'table-change'
+  /** Hero's stack reached zero. The app does not buy back in by itself. */
+  | 'busted'
+  /** Hero is no longer in the seat list — left, kicked, or moved. */
+  | 'seat-lost'
   | 'error';
 
 export interface AutopilotStop {

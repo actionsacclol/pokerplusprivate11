@@ -127,7 +127,23 @@ export function start(meta: Record<string, unknown> = {}): string | null {
     framesFd = null;
   }
 
-  write('session-start', { sessionId, ...meta });
+  // Stamp the build that is actually playing, not the one that later exports.
+  //
+  // Without this there is no way to tell which version recorded a session: the
+  // export writes a single top-level `appVersion` at export time, so every
+  // session in a file reads the same number whatever built it. On 2026-08-16
+  // that made an unanswerable question out of a simple one — Alnsolis came back
+  // 0.4% corrupt and CrapsCruz713 40.8% on the same nominal 1.4.1, and nothing
+  // in either file could say whether the stack-read fix had shipped to them or
+  // had shipped and failed. A fix nobody can confirm delivered gets re-diagnosed
+  // every time its symptom reappears.
+  write('session-start', {
+    sessionId,
+    appVersion: app.getVersion(),
+    electron: process.versions.electron,
+    platform: process.platform,
+    ...meta,
+  });
   logger.info(`[recorder] recording to sessions/${sessionId}/session.jsonl`);
   return sessionId;
 }
@@ -232,6 +248,10 @@ export function frame(table: DomTable): void {
     // Present only when something bet-shaped went unclaimed, which is rare and
     // is exactly the case worth having on the record.
     ...(table.betCandidates.length ? { bc: table.betCandidates } : {}),
+    // Likewise silent unless the client has benched us. Absent from the frames
+    // of 2026-08-16, which is why reconstructing that run meant inferring the
+    // sit-out from an empty seat list eleven minutes after the fact.
+    ...(table.sittingOut ? { so: 1 } : {}),
     // Likewise: silent on a normal single table, loud the moment a second one
     // is mounted, so the recording says when the page stopped being what every
     // query in the extractor assumes it is.

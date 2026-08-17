@@ -58,6 +58,7 @@ export function reconcileStack(
   potBB: number,
   readable = true,
   maxLossBB = Number.POSITIVE_INFINITY,
+  foldedCommittedBB: number | null = null,
 ): StackGuardState {
   if (!Number.isFinite(next) || next < 0) return state;
 
@@ -72,7 +73,17 @@ export function reconcileStack(
   // The ceiling on a loss is the pot that could have taken it. This is the whole
   // of the loss rule: a bust is believed at once when the pot accounts for it,
   // and disbelieved when it does not, so nothing here needs to special-case zero.
-  const maxLoss = Math.max(maxLossBB, potBB, 0) + 2;
+  //
+  // Except once hero folds, where the pot stops being evidence about hero at
+  // all: it goes on growing on other players' money while hero's exposure is
+  // frozen at whatever they had already put in. The pot rule alone let a
+  // CrapsCruz713 export book -96.5bb and -128bb on hands whose only action was
+  // a preflop fold, simply because those pots got big enough to cover the
+  // phantom. A folded hero cannot lose more than they committed, full stop.
+  const maxLoss =
+    foldedCommittedBB === null
+      ? Math.max(maxLossBB, potBB, 0) + 2
+      : Math.max(foldedCommittedBB, 0) + 2;
   const impossibleLoss = state.stack - next > maxLoss;
   if (!impossibleLoss && next - state.stack <= maxGain) {
     return { stack: next, pending: null };

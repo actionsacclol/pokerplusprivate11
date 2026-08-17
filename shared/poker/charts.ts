@@ -104,7 +104,13 @@ export function seatOrder(seats: number): Position[] {
 export function playersBehind(position: Position, seats: number): number {
   const order = seatOrder(seats);
   const idx = order.indexOf(position);
-  if (idx < 0) return 0;
+  // A seat this table shape does not contain is a labelling failure, and a
+  // failure has to read as the tightest answer, not the loosest. Returning 0
+  // said "nobody left to act", which handed an unresolvable seat the BUTTON's
+  // opening range — 49.3% at six-handed — and, since the flat tiers key on this
+  // too, the button's flatting range with it. No export currently trips it
+  // (0 of 8,741 preflop decisions), so this is a guard rather than a fix.
+  if (idx < 0) return Math.max(0, order.length - 1);
   // The blinds act last preflop, so "behind" is simply the rest of the order.
   return order.length - 1 - idx;
 }
@@ -215,6 +221,46 @@ export function strategyPackVersion(): string {
   return packVersion;
 }
 
+/**
+ * Every chart notation currently in force, flattened to one string.
+ *
+ * The raw material for the session's strategyHash. Hashed together with the
+ * app version it answers the question no export so far has been able to:
+ * which strategy produced these hands? Sessions with different hashes must
+ * never be pooled into one winrate — that is how a fleet report averaged
+ * three different bots into one meaningless number.
+ *
+ * Built from the pack overlay when one is in force, so a served chart change
+ * moves the hash exactly as a shipped one does.
+ */
+export function chartFingerprint(): string {
+  const shipped: Record<string, string> = {
+    'rfi:SB': SB_RFI,
+    'vsr:IP:3b-value': THREE_BET_VALUE_IP,
+    'vsr:IP:3b-bluff': THREE_BET_BLUFF_IP,
+    'vsr:IP:call': CALL_IP,
+    'vsr:IP+1:call': CALL_IP_ONE_BEHIND,
+    'vsr:IP+2:call': CALL_IP_MANY_BEHIND,
+    'vsr:OOP:3b-value': THREE_BET_VALUE_OOP,
+    'vsr:OOP:3b-bluff': THREE_BET_BLUFF_OOP,
+    'vsr:OOP:call': CALL_OOP,
+    'vsr:BB:3b-value': THREE_BET_VALUE_BB,
+    'vsr:BB:3b-bluff': THREE_BET_BLUFF_BB,
+    'vsr:BB:call': CALL_BB,
+    'vsr:SB:3b-value': THREE_BET_VALUE_SB,
+    'vsr:SB:3b-bluff': THREE_BET_BLUFF_SB,
+    'vsr:SB:call': CALL_SB,
+    'vs3b:4b': VS3B_FOUR_BET,
+    'vs3b:call': VS3B_CALL,
+  };
+  RFI_NOTATION.forEach((r, i) => {
+    shipped[`rfi:${i}`] = r;
+  });
+  const parts: string[] = [`pack:${packVersion}`];
+  for (const key of Object.keys(shipped).sort()) parts.push(`${key}=${notation(key, shipped[key])}`);
+  return parts.join('\n');
+}
+
 /** The open-raising range for a seat that is first in. */
 /**
  * The opening range for a seat, optionally shifted wider or tighter.
@@ -249,20 +295,43 @@ export function openRange(position: Position, seats: number, shift = 0): Range {
 // ── Facing a single raise ─────────────────────────────────────────────────
 
 const THREE_BET_VALUE_IP = 'TT+, AQs+, AKo';
-const THREE_BET_BLUFF_IP = 'A5s-A2s, KJs:0.5, QJs:0.5, JTs:0.5, T9s:0.4, 76s:0.3';
+// The bluff tiers below are deliberately near-empty. This pool folds to a
+// 3-bet 22–27% of the time (measured over 66k villain-hands) against the
+// ~60% a bluff needs at these sizes — a 3-bet bluff here is not thin, it is
+// dead, and it then plays a bloated pot out of position with ace-five high.
+// A token weight is kept on the best candidate rather than an empty string so
+// the pack machinery (which rejects empty ranges) can still override the slot.
+const THREE_BET_BLUFF_IP = 'A5s:0.05';
 const CALL_IP = '22-99, ATs-AJs, KTs+, QTs+, J9s+, T9s, 98s, 87s, 76s, 65s, AQo, AJo:0.6, KQo';
 
+// Flatting is a function of how many players can still enter the pot, not just
+// of where hero sits relative to the raiser. `CALL_IP` above is the range for
+// the seat that closes it — the button, with only the blinds left. One more
+// live seat behind cuts it to the hands that can stand a multiway flop: pairs
+// that set-mine and suited broadways with nut potential, nothing that flops a
+// second-best draw. Two or more, and there is no flatting range at all.
+//
+// Measured on 1,805 clean hands: cold-calls with 4+ players behind ran −1012
+// bb/100 across 21 hands, and 3 behind −419 across 8, while RAISING from those
+// same seats ran +131 bb/100 across 87. The old chart lookup could not see the
+// difference, because `isInPosition` compares hero against the raiser alone and
+// counts nobody still to act — so UTG1 facing an UTG open at a nine-handed table
+// scored as "in position" and got the button's flatting range with seven players
+// behind it.
+const CALL_IP_ONE_BEHIND = '22-99, ATs-AJs, KTs+, QTs+, JTs, AQo';
+const CALL_IP_MANY_BEHIND = '';
+
 const THREE_BET_VALUE_OOP = 'JJ+, AQs+, AKo';
-const THREE_BET_BLUFF_OOP = 'A5s-A3s, KJs:0.4, QJs:0.3';
+const THREE_BET_BLUFF_OOP = 'A5s:0.05';
 const CALL_OOP = '55-TT, AJs, ATs:0.5, KQs, KJs, QJs, JTs, T9s, AQo:0.7';
 
 const THREE_BET_VALUE_BB = 'TT+, AJs+, AQo+';
-const THREE_BET_BLUFF_BB = 'A5s-A2s, K9s:0.4, Q9s:0.3, J9s:0.3, T8s:0.3, 87s:0.3, 76s:0.3';
+const THREE_BET_BLUFF_BB = 'A5s:0.05';
 const CALL_BB =
   '22-99, A2s-ATs, K2s+, Q6s+, J7s+, T7s+, 96s+, 85s+, 75s+, 64s+, 54s, A8o-AJo, KTo+, QTo+, JTo, T9o';
 
 const THREE_BET_VALUE_SB = 'TT+, AJs+, AQo+';
-const THREE_BET_BLUFF_SB = 'A5s-A2s, K9s:0.5, QTs:0.4, JTs:0.4, T9s:0.3';
+const THREE_BET_BLUFF_SB = 'A5s:0.05';
 const CALL_SB = '22-99, ATs-AJs, KQs, KJs, QJs, JTs, AQo:0.5';
 
 export interface VsRaiseCharts {
@@ -270,9 +339,22 @@ export interface VsRaiseCharts {
   call: Range;
 }
 
-/** Hero's response to one raise, by hero's seat relative to the raiser. */
+/**
+ * Hero's response to one raise, by hero's seat relative to the raiser AND to
+ * everyone still to act.
+ *
+ * The blinds keep their own buckets: they close (or all but close) the action,
+ * and BB defence measures fine as it is. Every other seat is tiered by
+ * `playersBehind`, which counts the blinds — so 2 is the button, 3 is the
+ * cutoff, and 4 or more is any earlier seat.
+ */
 export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): VsRaiseCharts {
-  const key = `vsr:${hero === 'BB' ? 'BB' : hero === 'SB' ? 'SB' : isInPosition(hero, raiser, seats) ? 'IP' : 'OOP'}`;
+  const behind = playersBehind(hero, seats);
+  const seat = hero === 'BB' ? 'BB' : hero === 'SB' ? 'SB' : isInPosition(hero, raiser, seats) ? 'IP' : 'OOP';
+  // Only the flatting range is tiered; the 3-bet range is hero's whole reason to
+  // be in the pot from an early seat and is left to the existing chart.
+  const flatTier = seat === 'BB' || seat === 'SB' ? '' : behind >= 4 ? '+2' : behind === 3 ? '+1' : '';
+  const key = `vsr:${seat}`;
   const threeBet = cached(`${key}:3b`, () => {
     switch (key) {
       case 'vsr:BB':
@@ -301,22 +383,29 @@ export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): 
         );
     }
   });
-  const call = cached(`${key}:call`, () => {
+  const call = cached(`${key}${flatTier}:call`, () => {
     switch (key) {
       case 'vsr:BB':
         return parseRange(notation('vsr:BB:call', CALL_BB), 'BB defend');
       case 'vsr:SB':
         return parseRange(notation('vsr:SB:call', CALL_SB), 'SB flat');
       case 'vsr:IP':
+        if (flatTier === '+2') return parseRange(notation('vsr:IP+2:call', CALL_IP_MANY_BEHIND), 'No flat — raise or fold');
+        if (flatTier === '+1') return parseRange(notation('vsr:IP+1:call', CALL_IP_ONE_BEHIND), 'Call in position, one seat behind');
         return parseRange(notation('vsr:IP:call', CALL_IP), 'Call in position');
       default:
+        if (flatTier === '+2') return parseRange(notation('vsr:OOP+2:call', CALL_IP_MANY_BEHIND), 'No flat — raise or fold');
+        if (flatTier === '+1') return parseRange(notation('vsr:OOP+1:call', CALL_IP_ONE_BEHIND), 'Call out of position, one seat behind');
         return parseRange(notation('vsr:OOP:call', CALL_OOP), 'Call out of position');
     }
   });
   return { threeBet, call };
 }
 
-const VS3B_FOUR_BET = 'QQ+, AKs, AKo:0.7, A5s:0.4, A4s:0.3';
+// Value-only. The A5s/A4s 4-bet bluffs asked opponents to fold to a 4-bet
+// when they will not fold to a 3-bet; against a 21% continue range they were
+// lighting money on fire twice.
+const VS3B_FOUR_BET = 'QQ+, AKs, AKo:0.7';
 const VS3B_CALL = 'JJ, TT:0.6, 99:0.3, AQs, AJs:0.5, KQs:0.5, AQo:0.3';
 
 /** Hero's response to a 3-bet after opening. */
@@ -382,6 +471,8 @@ export interface ObservedVillain {
   vpip: number | null;
   /** Fraction raised preflop. */
   pfr: number | null;
+  /** Fraction of raise-facing spots 3-bet, or null when the sample is thin. */
+  threeBet?: number | null;
 }
 
 /**
@@ -422,6 +513,18 @@ export interface VillainRangeInput {
   streetAggression: number;
   /** Bet size as a fraction of the pot, when they bet. */
   betToPot: number;
+  /**
+   * Preflop only: villain's raise as a multiple of the pot it was made into.
+   *
+   * The number the preflop range model has never had, and the reason
+   * stack-offs survived every fold-model fix: a 37bb limp-raise and a 2.5bb
+   * open were both priced as “the opening range”. Nobody's opening range
+   * makes it seven times the pot. 0 (or absent) leaves the range untouched,
+   * so postflop callers that cannot know it are unaffected.
+   */
+  raiseToPot?: number;
+  /** 1 = open raise, 2 = 3-bet, 3+ = 4-bet and beyond. Defaults to 1. */
+  raiseNumber?: number;
   street: 'preflop' | 'flop' | 'turn' | 'river';
   /**
    * Return the range they arrive on this street with, before this street's
@@ -534,7 +637,16 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
     let measured: number | null = null;
     let what = '';
 
-    if (wasPreflopAggressor && pfr !== null && pfr > 0) {
+    if (wasPreflopAggressor && (input.raiseNumber ?? 1) >= 2 && observed.threeBet != null && observed.threeBet > 0) {
+      // A 3-bettor's width is their 3-bet frequency. PFR would blend in every
+      // ordinary open they ever made — a 13% PFR player with a 3% 3-bet is
+      // more than four times tighter here than the old blend believed, and
+      // this pool's measured 3-bet is 3.35% against a PFR near 14. Wired now,
+      // while reads are still off, so flipping them on later does not flip
+      // this bug on with them.
+      measured = observed.threeBet;
+      what = '3-bets';
+    } else if (wasPreflopAggressor && pfr !== null && pfr > 0) {
       measured = pfr;
       what = 'raises';
     } else if (calledPreflop && vpip !== null && pfr !== null) {
@@ -566,6 +678,37 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
   // one, and every consumer downstream treats it as "any two cards" — the
   // widest read available and the one that argues for calling everything.
   if (base.weights.size === 0) base = parseRange(CONTINUE_WIDE, 'Unknown');
+
+  // ── Raise size narrows the preflop range ───────────────────────────────────
+  //
+  // Applied after the read blend, so a measured width is narrowed the same way
+  // a chart width is. The anchors are deliberately loose at the bottom — an
+  // ordinary open or 3-bet (about 0.6–1.2× pot) is untouched, and the
+  // multiplier only bites where the recorded catastrophes live: the limp-raise
+  // to seven times the pot that was priced as a 27% opening range and paid off
+  // with 54s. A 3-bet or later is additionally capped at 4% absolute width —
+  // this pool 3-bets 3.35% of the time, and no size makes a pool 3-bettor wide.
+  if (street === 'preflop' && wasPreflopAggressor && (input.raiseToPot ?? 0) > 0) {
+    const rtp = input.raiseToPot as number;
+    const m =
+      rtp <= 1.3
+        ? 1
+        : rtp <= 2
+          ? 1 - ((rtp - 1.3) / 0.7) * 0.45
+          : rtp <= 3
+            ? 0.55 - (rtp - 2) * 0.3
+            : Math.max(0.12, 0.25 - (rtp - 3) * 0.05);
+    let width = rangePercent(base) * m;
+    if ((input.raiseNumber ?? 1) >= 2) width = Math.min(width, 0.04);
+    if (width < rangePercent(base) - 1e-9) {
+      const ordering = orderingFor(Math.max(1, seats - 1));
+      const label = `${base.label}, sized ×${rtp.toFixed(1)} pot`;
+      // Intersect keeps the chart's shape; the plain top-fraction is only the
+      // fallback for a base too small to survive the cut.
+      const cut = intersectRange(base, topFraction(Math.max(0.005, width), ordering), label);
+      base = rangePercent(cut) >= 0.004 ? cut : topFraction(Math.max(0.02, width), ordering, label);
+    }
+  }
 
   if (street === 'preflop' || input.ignoreStreetAction) return base;
 

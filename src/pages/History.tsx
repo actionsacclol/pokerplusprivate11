@@ -11,7 +11,8 @@ function stopTone(kind: string | null): 'success' | 'warn' | 'danger' | 'neutral
   if (kind === null) return 'neutral';
   if (kind === 'stop-win') return 'success';
   if (kind === 'manual' || kind === 'hand-limit' || kind === 'time-limit' || kind === 'blocked-player') return 'neutral';
-  if (kind === 'stop-loss') return 'danger';
+  // A bust is the stop-loss the table enforced for you.
+  if (kind === 'stop-loss' || kind === 'busted') return 'danger';
   return 'warn';
 }
 

@@ -20,12 +20,14 @@
  * of a typed bet — never which action gets taken. `decide()` still owns that.
  */
 
+import { createHash } from 'node:crypto';
+import { app } from 'electron';
 import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomTable } from '@shared/types';
 import { isValidCardSet, parseCards } from '@shared/poker/cards';
 import { tuningFor } from '@shared/poker/profiles';
 import { reconcileStack } from '@shared/accounting';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
-import { strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
+import { chartFingerprint, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
 import {
   actionHumanize,
@@ -112,6 +114,19 @@ let actedSignature = '';
  */
 let transportFailures = 0;
 /**
+ * Consecutive clicks that found no button while it was still hero's turn.
+ *
+ * The action bar is not always ready the instant a read says it is: the client
+ * greys its preset row mid-animation and before the sizing UI is engaged, and
+ * `act` reports that as "could not find an enabled Max". Halting on the first
+ * one ended nine sessions across the fleet with the wanted preset visible on
+ * screen the whole time — three of them in a single export, one of which had
+ * been up 350bb. A transient state deserves the same treatment as a transport
+ * blip: look again, and only give up once it has stopped being transient.
+ */
+let clickFailures = 0;
+const CLICK_GIVE_UP = 5;
+/**
  * The spot whose click is in flight right now, empty when none is.
  *
  * A click that was sent but whose confirming read never came back is the one
@@ -157,6 +172,16 @@ let preflopAggressor: 'hero' | 'villain' | 'none' = 'none';
  * that started on the flop is cheaper to keep telling on the turn.
  */
 let heroBetStreet: '' | 'flop' | 'turn' | 'river' = '';
+/**
+ * The postflop streets on which hero has faced a bet this hand.
+ *
+ * A villain who bets the flop, the turn AND the river is telling a far stronger
+ * story than three separate one-street bets, and the range model had no way to
+ * know: `villainAggression` describes the street in front of it and nothing
+ * else. Measured across the two clean exports, hands where hero check-called
+ * one or more streets were 2.8% of hands and 60% of all losses.
+ */
+const villainBetStreets = new Set<string>();
 /**
  * Hero's preflop raise was itself a re-raise, so anyone still in called a
  * 3-bet — a range a fraction the width of an ordinary caller's, and the
@@ -230,6 +255,16 @@ let chipsPerBB = 0;
 let sessionTableId = '';
 let sessionChipsPerBB = 0;
 /**
+ * How many passes in a row have read the *same* new stake. A real stake change
+ * is a property of the table and reads the same every pass until the session
+ * ends; a misparse is a property of one DOM snapshot. Ending a run on a single
+ * disagreeing read is what made a stray "0/1" element cost ten sessions, so the
+ * halt now waits for the new figure to be confirmed.
+ */
+let stakeChangeSeen = 0;
+let stakeChangeValue = 0;
+const STAKE_CHANGE_CONFIRMATIONS = 3;
+/**
  * The most this hand has cost so far — the high-water mark of the trusted
  * stack's fall from the hand's starting stack. Recorded on the boundary as
  * `heroCommittedBB`: per-hand results say what a hand *ended* costing, and a
@@ -294,6 +329,47 @@ let waitingOn = '';
 let faceDownPasses = 0;
 /** Consecutive passes where it was our turn and no action bar was found. */
 let noButtonPasses = 0;
+/**
+ * Consecutive passes with no seat carrying the configured table name.
+ *
+ * Not an instant halt: a table redraw, a seat reshuffle or a single dropped read
+ * can blank the name list for a pass or two. Twelve passes is about eleven
+ * seconds at the default interval — long enough to ride out a redraw, short
+ * enough to be nowhere near any client's sit-out clock.
+ */
+let heroMissingPasses = 0;
+const HERO_MISSING_HALT = 12;
+/**
+ * Consecutive between-hands passes reading hero's stack at zero.
+ *
+ * Confirmed rather than believed on sight, for the reason the stack guard exists
+ * at all: a failed read is indistinguishable from a bust, and treating one as
+ * the other invents a phantom bust on a healthy stack.
+ */
+let bustPasses = 0;
+const BUST_CONFIRMATIONS = 3;
+/** Sit-out prompts clicked away this session. Loud if it climbs. */
+let sitOutsCleared = 0;
+/**
+ * Consecutive benchings, reset the moment hero is back in the deal.
+ *
+ * Three, because the rejoin either works on the first click or is not going to:
+ * the client redraws the seat and deals, or it puts the prompt straight back
+ * because there is nothing in the seat to deal to.
+ */
+let sitBackAttempts = 0;
+const SIT_BACK_ATTEMPTS = 3;
+/**
+ * Consecutive passes benched with no positive stack readable in hero's seat.
+ *
+ * The stack-shaped half of a bust. A busted seat does not print a zero — the
+ * client puts its buy-in panel over it and the read comes back with no number
+ * at all, which is why this counts "cannot see chips" rather than "sees zero".
+ */
+let benchedNoChipsPasses = 0;
+const BENCHED_NO_CHIPS_HALT = 5;
+/** Whether the "you sat out yourself" notice has already been said this time. */
+let sitOutRespected = false;
 /** Run-it-twice prompts answered this session. */
 let dealPromptsAnswered = 0;
 /** Session tallies, for the stats strip on the HUD. */
@@ -495,6 +571,7 @@ export async function start(): Promise<StartResult> {
   heroRaisedPreflop = false;
   preflopAggressor = 'none';
   heroBetStreet = '';
+  villainBetStreets.clear();
   heroThreeBetPreflop = false;
   positionLock = null;
   dealPromptLeft = false;
@@ -505,13 +582,35 @@ export async function start(): Promise<StartResult> {
   mixedActions = 0;
   foldTimeouts = 0;
   tiltHandsLeft = 0;
+  heroMissingPasses = 0;
+  bustPasses = 0;
+  sitOutsCleared = 0;
+  sitBackAttempts = 0;
+  benchedNoChipsPasses = 0;
+  sitOutRespected = false;
   handStartStackBB = table.heroStackBB;
-  chipsPerBB = table.chipsPerBB;
+  // Zero, not one, when the blinds have not been read.
+  //
+  // `stakeTable` falls back to `chipsPerBB = 1` so the arithmetic has something
+  // usable — amounts then mean big blinds, which is the documented behaviour.
+  // But 1 is also a perfectly plausible *stake*, and publishing it as one turns
+  // every money figure into the blind count wearing a dollar sign: a run that
+  // lost 161.2bb at 0.05/0.1 displayed as "-$161.20" instead of "-$16.12". A
+  // user reported being shown 37 when he was down 4 dollars, and 12 of 44 of
+  // his runs carry a chipsPerBB of 1 that no session ever started with.
+  //
+  // `money()` already prints nothing at all for a non-positive stake, and every
+  // caller falls back to an explicit "bb" label, so zero is the honest value
+  // and the UI is already built for it.
+  chipsPerBB = table.bigBlind > 0 ? table.chipsPerBB : 0;
   sessionTableId = table.tableId ?? '';
-  sessionChipsPerBB = table.chipsPerBB;
+  sessionChipsPerBB = table.bigBlind > 0 ? table.chipsPerBB : 0;
+  stakeChangeSeen = 0;
+  stakeChangeValue = 0;
   handCommittedBB = 0;
   handMaxPotBB = 0;
   transportFailures = 0;
+  clickFailures = 0;
   pendingSignature = '';
   sumResultBB = 0;
   lastDriftWarnBB = 0;
@@ -579,6 +678,14 @@ export async function start(): Promise<StartResult> {
     // shipped charts. Same reason: two sessions on different packs are two
     // different bots, and the dataset has to know.
     strategyPack: strategyPackVersion() || null,
+    // The strategy, as one comparable token. App version + every chart in
+    // force, hashed — sessions with different hashes are different bots and
+    // must never share a winrate. The verdict machinery keys on this.
+    strategyHash: createHash('sha256')
+      .update(`${app.getVersion()}
+${chartFingerprint()}`)
+      .digest('hex')
+      .slice(0, 16),
     limits: {
       maxHands: shapedMaxHands,
       maxMinutes: shapedMaxMinutes,
@@ -656,16 +763,209 @@ async function tick(): Promise<void> {
     // gone from the stack.
     if (table.turn !== 'no-hand' && table.potBB > handMaxPotBB) handMaxPotBB = table.potBB;
     if (table.heroIndex >= 0) {
-      trustStack(table.heroStackBB, table.potBB, table.heroStackReadable, handMaxPotBB);
+      // Once hero is out of the hand their exposure is frozen at what they have
+      // already put in, so that — not the pot, which other players keep feeding
+      // — is the ceiling on any further fall.
+      trustStack(
+        table.heroStackBB,
+        table.potBB,
+        table.heroStackReadable,
+        handMaxPotBB,
+        table.heroFolded ? Math.max(0, handStartStackBB - lastStackBB) : null,
+      );
     }
-    // Re-read every pass: moving to a different stake mid-session would
-    // otherwise keep converting the money at the old table's blinds.
+
+    // ── Are we still in the seat? ─────────────────────────────────────────
     //
-    // Gated on the blinds having actually been read, not on chipsPerBB being
-    // positive: stakeTable falls back to 1 when it cannot read the big blind,
-    // and 1 is a perfectly positive number. Taking that fallback as the stake
-    // reprices the whole table by up to 50x.
-    if (table.bigBlind > 0 && table.chipsPerBB > 0) chipsPerBB = table.chipsPerBB;
+    // Nothing below this line means anything when hero is not at the table. The
+    // pot, the stack, the buttons and the opponents all still read — they just
+    // belong to other people — and on 2026-08-16 the loop went on reading them
+    // for five minutes after hero had been removed for sitting out. Three
+    // opponents' stacks were booked as hero top-ups, 231.5bb of them, and the
+    // run never ended: it was still polling a table it was not sitting at when
+    // the browser connection finally dropped.
+    //
+    // Checked at `start()` and, until now, never again. A precondition that only
+    // holds at arming time is not a precondition.
+    if (table.heroIndex < 0) {
+      heroMissingPasses++;
+      if (heroMissingPasses >= HERO_MISSING_HALT) {
+        halt(
+          'seat-lost',
+          `No seat named "${settings.tableUsername}" at this table for ${heroMissingPasses} passes — ` +
+            'stopping. You have left, been moved, or been removed for sitting out.',
+        );
+        return;
+      }
+      waitingOn = 'Looking for your seat.';
+      return;
+    }
+    heroMissingPasses = 0;
+
+    // ── Busted ────────────────────────────────────────────────────────────
+    //
+    // Between hands only, and confirmed over several passes. Hero all-in in a
+    // live hand reads zero perfectly legitimately, and so does a stack the
+    // client happened to be redrawing — which is why this waits for the hand to
+    // be settled and the same answer to come back three times.
+    //
+    // The app does not buy back in. That is a decision to put money on a table,
+    // and it stays a human one; what the loop owes the user is to stop, loudly,
+    // instead of sitting at a dead seat until the client takes it away.
+    if (table.turn === 'no-hand' && settlePendingAt === 0 && table.heroStackReadable && table.heroStackBB <= 0) {
+      bustPasses++;
+      if (bustPasses >= BUST_CONFIRMATIONS) {
+        halt('busted', 'Your stack is empty — stopping. Buy back in and start again when you want to keep playing.');
+        return;
+      }
+    } else if (table.heroStackBB > 0) {
+      bustPasses = 0;
+    }
+
+    // ── Sat out on purpose ────────────────────────────────────────────────
+    //
+    // Checked before the bench handling below and kept separate from it,
+    // because the two states look identical from the outside and mean opposite
+    // things. If you ticked "Sit out", you meant to. The loop's job is then to
+    // wait, not to reach past you and un-tick it — an autopilot that overrides
+    // the human's own controls is worse than one that stops.
+    //
+    // Waiting rather than halting: sitting out for a couple of hands and coming
+    // back is an ordinary thing to do, and ending the run would make the session
+    // record a stop that nobody asked for.
+    if (table.sitOutRequested) {
+      if (!sitOutRespected) {
+        sitOutRespected = true;
+        logger.warn('[autopilot] you have the client\'s "Sit out" box ticked — waiting, not clicking you back in');
+        note({
+          kind: 'read',
+          headline: 'You are sitting out',
+          detail: ['your own Sit out box is ticked, so the loop is leaving it alone'],
+          tone: 'neutral',
+        });
+      }
+      waitingOn = 'You have sat out — waiting for you to sit back in.';
+      benchedNoChipsPasses = 0;
+      sitBackAttempts = 0;
+      return;
+    }
+    sitOutRespected = false;
+
+    // ── Benched ───────────────────────────────────────────────────────────
+    //
+    // A different thing entirely from the block above: this is the client's
+    // inactivity prompt, raised for something the player did not choose — a
+    // missed blind, a moment's disconnection, a hand that ended while the tab
+    // was in the background. It says you were inactive and waits for "I'm Back"
+    // before it will deal to the seat again.
+    //
+    // The state does not resolve on its own, and the seat itself reads exactly
+    // as it does between hands — so a loop that cannot see the prompt simply
+    // waits, politely, until the sit-out clock takes the seat.
+    //
+    // Clicking back in moves no money: the chips are already in the seat. It is
+    // therefore safe unattended in a way that buying back in is not, and the
+    // two are kept firmly apart.
+    //
+    // Which is why the gate below is written as proof-of-chips rather than
+    // proof-of-bust. The first version had it the other way round — click
+    // unless the bust check upstairs has fired — and that is precisely
+    // backwards, because a bust is the one case where the stack stops being
+    // readable at all: the client drops its buy-in panel over hero's seat, the
+    // read comes back "no number printed" instead of zero, the bust check
+    // (which refuses to bank a zero it never saw) correctly declines to fire,
+    // and the rejoin clicks away at a seat with nothing in it. Shoving and
+    // losing is the ordinary way to reach that state, so it is the common case,
+    // not the corner one.
+    //
+    // So: a positive stack the client actually printed, or the run stops. An
+    // unreadable stack is not evidence of chips, and this app does not put
+    // money on a table by itself.
+    //
+    // Never during a deliberate break. Our own sit-out is the one the loop
+    // asked for.
+    if (table.sittingOut && !pausedUntil && !(table.heroStackReadable && table.heroStackBB > 0)) {
+      // Confirmed over a few passes rather than on sight: the client blanks the
+      // seat while it redraws, and one unreadable pass during an animation is
+      // not a bust. Five passes is about four seconds — far short of any
+      // sit-out clock, and long past any redraw.
+      benchedNoChipsPasses++;
+      if (benchedNoChipsPasses >= BENCHED_NO_CHIPS_HALT) {
+        // Book the hand that emptied the seat, at zero, before stopping.
+        //
+        // The stack guard is right to refuse an unreadable zero in general — a
+        // dropped read is not a bust — but it has now been wrong for five
+        // passes running, and there is evidence it never had: the client is
+        // refusing to deal to this seat. A client does not bench a player who
+        // has chips. That settles what the read could not.
+        //
+        // Without this the hand that busted is booked at its pre-shove stack,
+        // because `settleHand` measures against `lastStackBB` and the guard has
+        // been holding the old figure the whole time. It is exactly how a
+        // 75.5bb stack-off was recorded as −5bb on 2026-08-16 — the loss did
+        // not appear anywhere in the session at all.
+        lastStackBB = 0;
+        stackPending = null;
+        if (actedSignature) {
+          handsPlayed++;
+          actedSignature = '';
+          // `halt` settles a pending hand before it writes the stop, so the
+          // last hand lands on the record with the rest rather than being lost
+          // to the shutdown.
+          settlePendingAt = Date.now();
+        }
+        halt(
+          'busted',
+          'The client is sitting you out and there are no chips readable in your seat — stopping. ' +
+            'Buy back in and start again when you want to keep playing.',
+        );
+        return;
+      }
+      waitingOn = 'Sat out — checking whether you still have chips.';
+      return;
+    }
+    benchedNoChipsPasses = 0;
+
+    if (table.sittingOut && !pausedUntil) {
+      // Bounded, and this bound is the other important half.
+      //
+      // Clicking a prompt that comes straight back is the same failure as never
+      // clicking it — a loop that sits at the table looking busy while the
+      // clock runs. Chips are proven by the time execution reaches here, so
+      // this is the client refusing the rejoin rather than a bust, but the
+      // answer is the same and it is not to keep clicking.
+      sitBackAttempts++;
+      if (sitBackAttempts > SIT_BACK_ATTEMPTS) {
+        halt(
+          'action-failed',
+          `The client has put you back in the sit-out ${sitBackAttempts} times, with ` +
+            `${table.heroStackBB.toFixed(1)}bb still showing in the seat — stopping rather than clicking at it.`,
+        );
+        return;
+      }
+      sitOutsCleared++;
+      logger.warn(
+        `[autopilot] the client has you sitting out (attempt ${sitBackAttempts} of ${SIT_BACK_ATTEMPTS}) — ` +
+          `clicking back in with ${table.heroStackBB.toFixed(1)}bb printed in the seat`,
+      );
+      note({
+        kind: 'read',
+        headline: 'Sitting back in',
+        detail: ['the client had benched you; the chips in the seat are untouched'],
+        tone: 'warn',
+      });
+      if (await stakeTable.clickSitBack(actionHumanize(cfg.humanize, rng))) {
+        table = await stakeTable.read(settings.tableUsername);
+        lastTable = table;
+      }
+      // Either way this pass is over: the client is mid-redraw, and every number
+      // below it was read while hero was still off the deal.
+      waitingOn = 'Sitting back in.';
+      return;
+    }
+    // Back in the deal — the count is of *consecutive* benchings, so a table
+    // that sits you out once an hour never accumulates its way to a halt.
+    sitBackAttempts = 0;
 
     // ── Still the same table? ─────────────────────────────────────────────
     //
@@ -685,17 +985,50 @@ async function tick(): Promise<void> {
     // and killed the session. Eighteen of the fleet's sessions on 2026-08-15
     // died that way, none of them having changed stake — no session in the whole
     // export ever *started* at 1. A stake nobody could read is not a new stake.
-    if (
+    //
+    // The `bigBlind > 0` gate above is necessary but not sufficient: the read
+    // can succeed and still be wrong, which is how ten sessions died on
+    // "0.02 → 1" long after that gate shipped. A stake change is persistent, so
+    // it has to survive several passes before it ends anything.
+    const stakeMoved =
       sessionChipsPerBB > 0 &&
       table.bigBlind > 0 &&
       table.chipsPerBB > 0 &&
-      Math.abs(table.chipsPerBB - sessionChipsPerBB) > sessionChipsPerBB * 0.005
-    ) {
-      halt(
-        'table-change',
-        `The stake changed mid-session (${sessionChipsPerBB} → ${table.chipsPerBB} chips per BB) — stopping so every BB in the recording means the same thing.`,
-      );
+      Math.abs(table.chipsPerBB - sessionChipsPerBB) > sessionChipsPerBB * 0.005;
+    if (!stakeMoved) {
+      stakeChangeSeen = 0;
+      stakeChangeValue = 0;
+    } else {
+      const sameAsLast = stakeChangeValue > 0 && Math.abs(table.chipsPerBB - stakeChangeValue) <= stakeChangeValue * 0.005;
+      stakeChangeSeen = sameAsLast ? stakeChangeSeen + 1 : 1;
+      stakeChangeValue = table.chipsPerBB;
+      if (stakeChangeSeen >= STAKE_CHANGE_CONFIRMATIONS) {
+        halt(
+          'table-change',
+          `The stake changed mid-session (${sessionChipsPerBB} → ${table.chipsPerBB} chips per BB) — stopping so every BB in the recording means the same thing.`,
+        );
+        return;
+      }
+      // Not confirmed yet, so this pass is not trusted to price anything.
       return;
+    }
+
+    // Re-read every pass, but only once the figure has been through the guard
+    // above: moving to a different stake mid-session would otherwise keep
+    // converting the money at the old table's blinds, while a misparse that
+    // reprices before it is confirmed is worth up to 50x on every number the
+    // session goes on to record.
+    //
+    // Gated on the blinds having actually been read, not on chipsPerBB being
+    // positive: stakeTable falls back to 1 when it cannot read the big blind,
+    // and 1 is a perfectly positive number.
+    if (table.bigBlind > 0 && table.chipsPerBB > 0) {
+      chipsPerBB = table.chipsPerBB;
+      // A session that began before the blinds could be read has no baseline to
+      // compare against, which leaves the stake guard above switched off. The
+      // first believable read becomes that baseline — the alternative is a run
+      // that can never notice a genuine table change.
+      if (sessionChipsPerBB <= 0) sessionChipsPerBB = table.chipsPerBB;
     }
 
     // ── Settle the last hand, once its money has stopped moving ───────────
@@ -715,6 +1048,7 @@ async function tick(): Promise<void> {
       heroRaisedPreflop = false;
       preflopAggressor = 'none';
       heroBetStreet = '';
+      villainBetStreets.clear();
       heroThreeBetPreflop = false;
       positionLock = null;
       // A break only ever starts from an empty table. Resolving on the next
@@ -1198,6 +1532,31 @@ async function tick(): Promise<void> {
       equity: round3(decision.equity),
       requiredEquity: round3(decision.requiredEquity),
       ev: decision.ev,
+      // Which hand this decision belongs to. The `hand` event for the same
+      // hand carries `n: handsPlayed + 1` relative to now — the counter
+      // increments on the boundary this decision precedes — so decisions,
+      // actions and results finally join on a key instead of on seq-window
+      // guesswork, which is how the swarm's own bucket analysis went wrong.
+      handId: handsPlayed + 1,
+      // The engine's road not taken, with the EV it priced each option at.
+      // Computed since the first release and discarded at this line ever
+      // since: every leak hunt has replayed whole sessions through a rebuilt
+      // engine to recover numbers that were in this variable at the time.
+      alternatives: decision.alternatives.map((a) => ({
+        action: a.action,
+        sizeBB: round2(a.sizeBB),
+        ev: round2(a.ev),
+        ...(a.note ? { note: a.note } : {}),
+      })),
+      // The response-model internals behind an aggressive line: modelled fold
+      // equity and hero's equity against the continuing slice. Null on calls
+      // and checks (equity above is the model there) and preflop (the chart
+      // is). betToPot/barrels are the keys the calldown forensics need.
+      model: decision.model
+        ? { foldEquity: round3(decision.model.foldEquity), eqCalled: round3(decision.model.eqCalled) }
+        : null,
+      betToPot: round3(decision.betToPot),
+      barrels: decision.barrels,
       confidence: round3(decision.confidence),
       handLabel: decision.handLabel,
       villainRange: decision.villainRangeLabel,
@@ -1497,6 +1856,7 @@ async function tick(): Promise<void> {
       actedSignature = signature;
       foldTimeouts++;
       recorder.write('action', {
+        handId: handsPlayed + 1,
         street: decision.street,
         hero: hero.cards,
         board: table.board,
@@ -1731,7 +2091,34 @@ async function tick(): Promise<void> {
           detail: ['not an error — the spot simply moved on'],
           tone: 'neutral',
         });
+        // A new spot starts the retry budget over: this one is gone, and its
+        // failures say nothing about the next.
+        clickFailures = 0;
         waitingOn = 'The spot moved on. Waiting for the next turn.';
+        push();
+        return;
+      }
+
+      // Still hero's turn, so the spot has not moved on — but that does not make
+      // it fatal either. The states `act` cannot press through are mostly
+      // transient (a greyed preset row mid-animation, a sizing UI not yet
+      // engaged), and the amount-box fallback only rescues them when the client
+      // is showing an amount box at all. So look again on the next pass, and
+      // halt only once the condition has proved it is not going away.
+      if (++clickFailures < CLICK_GIVE_UP) {
+        recorder.write('skip', {
+          why: 'the click found no enabled button — retrying',
+          street: decision.street,
+          action,
+          attempt: clickFailures,
+          of: CLICK_GIVE_UP,
+          message: outcome.message,
+        });
+        logger.warn(
+          `[autopilot] the click did not land (attempt ${clickFailures} of ${CLICK_GIVE_UP}) — ${outcome.message} ` +
+            `Presets: ${outcome.presets.join(', ') || 'none'}. Looking again next pass.`,
+        );
+        waitingOn = 'The action bar was not ready. Looking again.';
         push();
         return;
       }
@@ -1742,13 +2129,15 @@ async function tick(): Promise<void> {
       note({ kind: 'act', headline: 'The click did not land', detail: [outcome.message], tone: 'bad' });
       halt(
         'action-failed',
-        `${outcome.message} Buttons on screen: ${outcome.available.join(', ') || 'none'}. ` +
+        `${outcome.message} Tried ${CLICK_GIVE_UP} times over ${CLICK_GIVE_UP} passes. ` +
+          `Buttons on screen: ${outcome.available.join(', ') || 'none'}. ` +
           `Presets: ${outcome.presets.join(', ') || 'none'}. ` +
           `${outcome.probe.length ? 'Every candidate element is listed in the log (Console page).' : ''}`,
       );
       return;
     }
 
+    clickFailures = 0;
     actedSignature = signature;
     actionsTaken++;
     // Remember the initiative while there is still something on screen that
@@ -1770,6 +2159,7 @@ async function tick(): Promise<void> {
     // a preset that did not match, a size the client rounded, a mix that
     // replaced the line. All four are on this one line.
     recorder.write('action', {
+      handId: handsPlayed + 1,
       street: decision.street,
       hero: hero.cards,
       board: table.board,
@@ -2010,9 +2400,22 @@ function heroCardsReadable(table: DomTable): boolean {
  * a genuinely large change (a real multiway all-in) still lands, because it
  * persists and the next read confirms it, where a transient glitch does not.
  */
-function trustStack(next: number, potBB: number, readable = true, maxLossBB = Infinity): void {
+function trustStack(
+  next: number,
+  potBB: number,
+  readable = true,
+  maxLossBB = Infinity,
+  foldedCommittedBB: number | null = null,
+): void {
   const before = lastStackBB;
-  const res = reconcileStack({ stack: lastStackBB, pending: stackPending }, next, potBB, readable, maxLossBB);
+  const res = reconcileStack(
+    { stack: lastStackBB, pending: stackPending },
+    next,
+    potBB,
+    readable,
+    maxLossBB,
+    foldedCommittedBB,
+  );
   lastStackBB = res.stack;
   const rejected = res.stack === before && res.pending !== stackPending && res.pending !== null;
   stackPending = res.pending;
@@ -2237,6 +2640,11 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
   // a blind in is what separates it from an open hero has yet to answer.
   const facingThreeBet = street === 'preflop' && raisedOnHero;
 
+  // A live price on a postflop street means somebody has bet into hero on it.
+  // Recorded before the spot is built so this street counts toward the barrel
+  // total that prices it.
+  if (street !== 'preflop' && table.toCallBB > 0) villainBetStreets.add(street);
+
   return {
     hero,
     board,
@@ -2257,6 +2665,9 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
     // now is a caller — which is what hero raising and being called looks like.
     villainCalledPreflop: street !== 'preflop' && (table.toCallBB === 0 || heroRaisedPreflop),
     villainAggression: table.toCallBB > 0 ? (raisedOnHero ? 2 : 1) : 0,
+    // Counted here, where the price is live and the street is known. A Set, so
+    // the several passes hero spends looking at one bet still count it once.
+    villainBarrels: villainBetStreets.size,
     // What this particular opponent has actually been doing, when the setting
     // allows it and there is a name to look up. `estimateVillainRange` decides
     // whether the sample is worth anything; passing a thin read is harmless and

@@ -511,15 +511,33 @@ function isBlind(seat: DomSeat, table: DomTable): boolean {
 }
 
 /**
- * Whatever was turned over in the hand now finishing.
+ * Showdowns from the hand most recently committed, held for the recorder.
  *
- * Read before `commit()` clears it — the recorder wants these on the session
- * log as well as in the running read, because a showdown is worth as much when
- * reviewing a session afterwards as it is at the table.
+ * A stash, not a view of `watch`, because the two consumers run on different
+ * clocks. `observe()` calls `commit()` on the FIRST pass that reads `no-hand`,
+ * which nulls `watch` — but the recorder's read happens in `settleHand`, up to
+ * four seconds later under the settle grace that keeps the hand's books open
+ * for the pot award. Reading through `watch` meant reading a buffer that had
+ * already been destroyed: every export since the settle grace shipped has
+ * carried zero showdown observations while the per-player reads (which commit
+ * writes directly) went on working, so nothing looked broken. 330 observation
+ * records in the old exports, 0 in the new ones, and the corpus lost the one
+ * field that lets showdown equity be scored against reality.
+ */
+let stashedShowdowns: Array<{ name: string; cards: string[]; board: string[] }> = [];
+
+/**
+ * Whatever was turned over in the hand now finishing. Reads the live hand if
+ * one is still open, else the stash from the last commit. Consumed on read —
+ * a second settle must not book the same showdown twice.
  */
 export function pendingShowdowns(): Array<{ name: string; cards: string[]; board: string[] }> {
-  if (!watch) return [];
-  return [...watch.shown].map(([name, cards]) => ({ name, cards, board: [...watch!.showdownBoard] }));
+  if (watch && watch.shown.size) {
+    return [...watch.shown].map(([name, cards]) => ({ name, cards, board: [...watch!.showdownBoard] }));
+  }
+  const out = stashedShowdowns;
+  stashedShowdowns = [];
+  return out;
 }
 
 /** Fold the hand in progress into the book. */
@@ -527,6 +545,9 @@ export function commit(): void {
   const w = watch;
   watch = null;
   if (!w || w.dealt.size === 0) return;
+  if (w.shown.size) {
+    stashedShowdowns = [...w.shown].map(([name, cards]) => ({ name, cards, board: [...w.showdownBoard] }));
+  }
 
   const now = Date.now();
 
