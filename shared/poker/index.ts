@@ -15,3 +15,4 @@ export * from './response';
 export * from './decision';
 export * from './sizing';
 export * from './humanize';
+export * from './bluff';

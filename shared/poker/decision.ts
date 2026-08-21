@@ -35,6 +35,7 @@ import {
   spr as sprOf,
   tidyBet,
 } from './odds';
+import { bluffRelief, type BluffSettings } from './bluff';
 import { parseRange, rangePercent, unionRange, weightOf, type Range } from './ranges';
 import { bettingRange, modelResponse, type ContinueModel } from './response';
 import { analyseStrength, type HandStrength } from './strength';
@@ -122,6 +123,11 @@ export interface Spot {
    * exactly as it did before profiles existed.
    */
   tuning?: StrategyTuning;
+  /**
+   * The user's bluff dial. Absent or disabled leaves every threshold at the
+   * constant it was before the dial existed — see `shared/poker/bluff.ts`.
+   */
+  bluff?: BluffSettings;
   /** How much the vision layer trusts its own read, 0..1. */
   readConfidence: number;
   simIterations?: number;
@@ -745,6 +751,43 @@ function calledRealisationFactor(inPosition: boolean | null, streetsToCome: numb
   return streetsToCome === 1 ? base + (1 - base) * 0.45 : base;
 }
 
+/**
+ * ...but only for the hand the factor above was written about.
+ *
+ * Every word of that reasoning is about a *weak* hand: it gives up on the next
+ * street having paid for the privilege, the range still in front of it is the
+ * strong half of the one it bet into. None of it describes a hand that is ahead
+ * of the players who called. That hand is not navigating later streets, it is
+ * being paid on them, and a caller who is behind is the entire point of the bet.
+ *
+ * Applied there anyway, the haircut is severe enough to invert the decision at
+ * exactly the threshold where it matters most. A hand with 55% against the
+ * calling range prices at `realiseEquity(0.55, 0.82)` = 46% — a value bet
+ * rewritten as a losing one, three points below a coin flip, by a factor whose
+ * own documentation says it is for hands that have to give up.
+ *
+ * The recorded cost, on 1.6.0 data: 154 of 165 heads-up spots where hero held
+ * the initiative and nobody had bet were checked with the reason "fold equity
+ * is not enough to bet into this range", at a mean equity of 49%. Among them a
+ * turn with two pair at 80% equity, checked because betting scored 5.68bb
+ * against 5.79bb for checking. Checking with the initiative heads-up earned
+ * 0.03-0.73 bb/hand across those spots; betting in comparable ones earned
+ * 3.97-10.20.
+ *
+ * This is the same argument the margin already makes — `valueBet` waives the
+ * donk and crowd penalties on `eqCalled >= 0.5` for precisely this reason. It
+ * was simply never carried into the equity the plan is priced on. The taper
+ * runs over ten points rather than switching at 50, so a hand either side of
+ * the line is not two different strategies, and it can only ever *raise*
+ * `eqCalled` for a hand already ahead of the callers: it cannot manufacture a
+ * bluff, and multiway air is untouched.
+ */
+function aheadOfCallersFactor(rawEqCalled: number, factor: number): number {
+  if (rawEqCalled <= 0.5) return factor;
+  const t = Math.min(1, (rawEqCalled - 0.5) / 0.1);
+  return factor + (1 - factor) * t;
+}
+
 /** A costed line: put `total` in, and here is what it is worth. */
 interface BetPlan {
   total: number;
@@ -912,7 +955,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       villains,
     });
     const raw = equityWhenCalled(model);
-    const eqCalled = realiseEquity(raw, calledRealisation);
+    const eqCalled = realiseEquity(raw, aheadOfCallersFactor(raw, calledRealisation));
     return {
       total,
       ev: evBet(total, potIfFolded, model.foldEquity, eqCalled),
@@ -1182,7 +1225,13 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const valueBet = best !== null && best.eqCalled >= 0.5;
     const donkPenalty = valueBet ? 0 : Math.max(0, initiativeMargin);
     const crowdPenalty = valueBet ? 0 : Math.max(0, villains - 1) * 0.03;
-    const margin = pot * (styleMargin + Math.min(0, initiativeMargin) + donkPenalty + crowdPenalty);
+    // The user's dial, and the only place it touches a price. Value bets are
+    // excluded deliberately: a hand ahead of the calling range is already being
+    // bet, and discounting it further would only make it bet *bigger*, which is
+    // not what a bluff dial is for.
+    const relief = bluffRelief(spot.bluff);
+    const bluffRelieved = valueBet ? 0 : relief.marginRelief;
+    const margin = pot * (styleMargin + Math.min(0, initiativeMargin) + donkPenalty + crowdPenalty - bluffRelieved);
 
     // The continuation bet the response model cannot find on its own: heads-up
     // as the raiser on a dry, static board, betting small with the entire range
@@ -1208,7 +1257,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       !hasInitiative &&
       spot.villainWasAggressor &&
       texture.aggressorAdvantage >= 0.1 &&
-      eq < 0.45 &&
+      eq < relief.donkAirFloor &&
       !strongDraw;
 
     // Bluffing naked air into two or more players is a spew the fold-equity model
@@ -1218,7 +1267,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // into three players on 8-6-2 for 45% of the pot — then folding — was a 16bb
     // hand. Value bets clear this by equity; real draws are exempt; only genuine
     // air into a crowd is stopped.
-    const multiwayAir = villains >= 2 && eq < 0.35 && !strongDraw;
+    const multiwayAir = villains >= 2 && eq < relief.multiwayAirFloor && !strongDraw;
 
     if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin) {
       action = best.total >= eff ? 'ALL-IN' : 'BET';

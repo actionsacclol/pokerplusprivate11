@@ -96,3 +96,47 @@ export function reconcileStack(
   }
   return { stack: state.stack, pending: next };
 }
+
+/**
+ * The most of the next hand's blind that may be carried back into the hand that
+ * is settling. A small blind, a big blind, or a missed-blind post of both.
+ */
+export const MAX_BLIND_CARRY_BB = 1.5;
+
+/**
+ * How much of hero's stack belongs to the *next* hand at the moment the last
+ * one settles.
+ *
+ * The settle is deliberately held open until the pot award has landed, and the
+ * trigger is "a new hand appeared, or four seconds passed" — whichever comes
+ * first. When it is the new hand that fires it, the client has already taken
+ * hero's blind for that hand, so the settling stack is short by it: hand N's
+ * result is charged hand N+1's blind, and hand N+1's baseline starts after its
+ * own blind and never sees it.
+ *
+ * Measured on 5,585 hands from 1.6.0 (2026-08-21): hands whose only decision
+ * was a single preflop fold averaged -0.487bb in the big blind where they must
+ * cost exactly -1.00, and -0.494bb under the gun where they must cost nothing.
+ * Across 4,141 such hands where the two blinds differ, the recorded result
+ * matched the *next* hand's blind 654 times against hero's own 204 — the rest
+ * being the four-second timeout winning the race and settling correctly. The
+ * session net was never wrong, because the blind telescopes into the
+ * neighbouring hand, but every per-hand and per-position figure was a mixture
+ * of two accountings.
+ *
+ * So the blind is handed back to the hand it belongs to. `heroPostedBB` is what
+ * hero has in front of them in the live hand; on the pass that settles, the
+ * loop has not acted yet, so it can only be a blind or an ante. It is capped
+ * anyway: a pass that arrives late enough to see a voluntary bet must not
+ * credit the old hand with it.
+ *
+ * `betRead` is the honest-zero flag — this client renders no chips for a seat
+ * that has not posted, which reads identically to a seat whose chips were
+ * missed, and guessing on the difference is what the rest of this file exists
+ * to stop.
+ */
+export function blindCarryBB(handLive: boolean, heroPostedBB: number, betRead: boolean): number {
+  if (!handLive || !betRead) return 0;
+  if (!Number.isFinite(heroPostedBB) || heroPostedBB <= 0) return 0;
+  return Math.min(heroPostedBB, MAX_BLIND_CARRY_BB);
+}

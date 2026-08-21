@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Coffee, FlaskConical, MessageSquareText, Play, Square, X } from 'lucide-react';
-import type { AutopilotState, HumanizePresetName, HumanizeSettings, MixSettings } from '@shared/types';
-import { HUMANIZE_PRESETS } from '@shared/types';
+import type { AutopilotState, BluffSettings, HumanizePresetName, HumanizeSettings, MixSettings } from '@shared/types';
+import { BLUFF_MAX_LEVEL, BLUFF_MIN_LEVEL, HUMANIZE_PRESETS, describeBluff } from '@shared/types';
 import {
   Badge,
   Card,
@@ -85,6 +85,8 @@ export function Autopilot() {
   const patchH = (p: Partial<HumanizeSettings>): void => patch({ humanize: { ...h, ...p } });
   const mix = cfg.mix;
   const patchM = (p: Partial<MixSettings>): void => patch({ mix: { ...mix, ...p } });
+  const bluff = cfg.bluff;
+  const patchB = (p: Partial<BluffSettings>): void => patch({ bluff: { ...bluff, ...p } });
   const activePreset = presetOf(h);
 
   // Only ticks while a break is running, so the countdown is live without the
@@ -516,6 +518,52 @@ export function Autopilot() {
           </p>
           <BlockedPlayers names={cfg.blockedPlayers} onChange={(v) => patch({ blockedPlayers: v })} />
         </Card>
+      </Section>
+
+      <Section
+        title="Bluffing"
+        description="How willing it is to put money in without a hand. Off by default, and off is not level zero — with the switch down the engine is exactly the strategy it ships as, which was checked by replaying every recorded hand and finding none of them moved. Turned up, it does not invent new reasons to bet; it lowers the bar the existing ones have to clear, and then starts lifting the two refusals sitting in front of them."
+      >
+        <Switch
+          label="Let it bluff more than the maths says"
+          description="Your bankroll, your call. What follows is what the recorded data actually says about it, not a warning for the sake of one."
+          checked={bluff.enabled}
+          onChange={(v) => patchB({ enabled: v })}
+        />
+
+        <div className={cls('mt-3 space-y-3', !bluff.enabled && 'opacity-50 pointer-events-none')}>
+          <Card>
+            <Limit
+              label="How degen"
+              hint="1 is barely — close spots that were checked get bet. 10 is almost everything, almost nowhere refused."
+              value={bluff.level}
+              min={BLUFF_MIN_LEVEL}
+              max={BLUFF_MAX_LEVEL}
+              step={1}
+              suffix=""
+              onChange={(v) => patchB({ level: v })}
+            />
+            <p className="mt-3 text-[11px] leading-relaxed text-krypt-muted">{describeBluff(bluff)}</p>
+          </Card>
+
+          <Card>
+            <div className="text-xs font-semibold text-white mb-1.5">What the numbers say</div>
+            <p className="text-[11px] leading-relaxed text-krypt-muted">
+              Across 79,763 hands of the players you actually sit with, the pool folds to a continuation bet 48.5% of
+              the time. Heads-up that is money: a half-pot bluff needs 33% to break even and a third-pot one needs 25%,
+              so turning this up is buying something real.
+            </p>
+            <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+              Multiway it is not. Two players both have to fold, which needs 50% each at a third of the pot and 57.7% at
+              half — and 48.5% clears neither. Past about 5 this dial starts dismantling the refusal that stops air
+              going into a crowd, which is the setting that loses stacks rather than slivers.
+            </p>
+            <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+              Replayed over 2,537 recorded spots: level 1 bets 5% more often, level 5 about 38% more, level 10 twice as
+              often — and at 10 it puts air into two or more players 355 times where the default does it never.
+            </p>
+          </Card>
+        </div>
       </Section>
 
       <Section

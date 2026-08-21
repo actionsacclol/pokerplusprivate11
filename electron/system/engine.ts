@@ -202,6 +202,27 @@ export function latest(): AdvicePayload | null {
 
 // ── Listening ─────────────────────────────────────────────────────────────
 
+/**
+ * Make sure this advice has somewhere to be written, without ever taking a
+ * session off the autopilot. A no-op while the autopilot is recording — the
+ * engine's decisions go into that session, which knows the table.
+ */
+function armRecording(): void {
+  if (recorder.isRecording()) return;
+  const settings = settingsRef();
+  recorder.start(
+    {
+      mode: 'assistant',
+      hero: settings.tableUsername,
+      style: settings.style,
+      tuning: tuningFor(settings),
+      autoWatch: settings.autoWatch,
+      intervalMs: settings.autoWatchIntervalMs,
+    },
+    'assistant',
+  );
+}
+
 export function start(): { ok: boolean; message: string } {
   const settings = settingsRef();
 
@@ -222,14 +243,11 @@ export function start(): { ok: boolean; message: string } {
   // no decisions, no reads, no opponents. That is the mode where the numbers
   // matter most, because a human is in the loop and the question is whether
   // the advice was any good.
-  recorder.start({
-    mode: 'assistant',
-    hero: settings.tableUsername,
-    style: settings.style,
-    tuning: tuningFor(settings),
-    autoWatch: settings.autoWatch,
-    intervalMs: settings.autoWatchIntervalMs,
-  });
+  //
+  // As the advisor, though: if the autopilot is already recording, this joins
+  // that session rather than replacing it with one that knows nothing about
+  // the table. See `RecorderOwner`.
+  armRecording();
 
   logger.info(`[engine] listening — hotkey ${settings.analyseHotkey}`);
   pushStatus();
@@ -244,7 +262,7 @@ export function stop(): void {
   }
   opponents.commit();
   opponents.save();
-  recorder.stop({ reason: 'stopped listening', handsThisSession });
+  recorder.stop({ reason: 'stopped listening', handsThisSession }, 'assistant');
   logger.info('[engine] stopped listening');
   pushStatus();
 }
@@ -464,6 +482,12 @@ async function solve(
     ms: Date.now() - passStarted,
   });
 
+  // The autopilot's session may have closed since this one was armed — it
+  // stops on its own limits, and the advisor goes on advising. Re-armed here
+  // rather than on a timer because this is the only place it matters: a
+  // decision with nowhere to be written is the whole failure.
+  armRecording();
+
   // The advice, as given. The assistant cannot record what was *played* —
   // a person clicks the buttons, and this app is deliberately not watching
   // their mouse — so the honest field here is what was recommended, and the
@@ -613,6 +637,11 @@ function buildSpot(read: TableRead, settings: AppSettings, seats: number, dom: D
     facingThreeBet: context.facingThreeBet || (street === 'preflop' && raisedOnHero),
     style: settings.style,
     tuning: tuningFor(settings),
+    // The advisor honours the bluff dial too, even though it lives under the
+    // autopilot's settings. A HUD that recommends the tight line while the loop
+    // plays the loose one is the exact failure `tuningFor` was written to stop:
+    // one strategy on screen, a different one at the table.
+    bluff: settings.autopilot.bluff,
     readConfidence: read.confidence,
     simIterations: settings.simIterations,
   };

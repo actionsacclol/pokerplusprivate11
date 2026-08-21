@@ -25,7 +25,7 @@ import { app } from 'electron';
 import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomTable } from '@shared/types';
 import { isValidCardSet, parseCards } from '@shared/poker/cards';
 import { tuningFor } from '@shared/poker/profiles';
-import { reconcileStack } from '@shared/accounting';
+import { blindCarryBB, reconcileStack } from '@shared/accounting';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
 import { chartFingerprint, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
@@ -239,6 +239,14 @@ let tiltHandsLeft = 0;
 /** Hero's stack when the current hand began, so a big loss can be spotted. */
 let handStartStackBB = 0;
 /**
+ * How much of `handStartStackBB` is a blind hero had already posted when the
+ * previous hand settled — the carry described on `blindCarryBB`. The baseline
+ * deliberately sits *before* that blind so this hand pays for it, which means
+ * anything measuring money arriving from outside has to add it back first, or
+ * a top-up reads a blind short.
+ */
+let handBlindPostedBB = 0;
+/**
  * The limits this session actually runs to. Shaped down from the settings once
  * at `start()`, so two sessions with the same configuration do not both stop on
  * the same round number.
@@ -284,6 +292,20 @@ let handCommittedBB = 0;
  * losing hand for a confirming read and book it at the wrong number.
  */
 let handMaxPotBB = 0;
+/**
+ * The same figure for the hand that settled most recently, kept because
+ * `handMaxPotBB` is cleared on every boundary and the bench check runs after
+ * one.
+ *
+ * Hero shoves, loses, and the client drops its buy-in panel over the seat so
+ * the stack stops reading at all; the guard holds the pre-shove figure, the
+ * settle grace expires and books the hand at it, `handMaxPotBB` resets — and
+ * only then does the client bench the seat. Without this the pot that took the
+ * money is already forgotten by the time anything asks where it went, and a
+ * genuine bust would be refused for want of evidence that existed four seconds
+ * ago.
+ */
+let lastHandMaxPotBB = 0;
 /**
  * The two accounting paths, kept honest against each other. `sumResultBB`
  * telescopes per-hand results; `lastStackBB - startStackBB` is the stack's own
@@ -442,7 +464,7 @@ function halt(kind: AutopilotStop['kind'], message: string): void {
   // A hand still held open for its pot award gets booked before the stop is
   // written, or the session's last hand vanishes from the record entirely.
   if (settlePendingAt > 0) {
-    settleHand(settingsRef().autopilot);
+    settleHand(settingsRef().autopilot, blindCarryFrom(lastTable));
     settlePendingAt = 0;
   }
   stopReason = { kind, message, at: Date.now() };
@@ -589,6 +611,7 @@ export async function start(): Promise<StartResult> {
   benchedNoChipsPasses = 0;
   sitOutRespected = false;
   handStartStackBB = table.heroStackBB;
+  handBlindPostedBB = 0;
   // Zero, not one, when the blinds have not been read.
   //
   // `stakeTable` falls back to `chipsPerBB = 1` so the arithmetic has something
@@ -609,6 +632,7 @@ export async function start(): Promise<StartResult> {
   stakeChangeValue = 0;
   handCommittedBB = 0;
   handMaxPotBB = 0;
+  lastHandMaxPotBB = 0;
   transportFailures = 0;
   clickFailures = 0;
   pendingSignature = '';
@@ -678,12 +702,26 @@ export async function start(): Promise<StartResult> {
     // shipped charts. Same reason: two sessions on different packs are two
     // different bots, and the dataset has to know.
     strategyPack: strategyPackVersion() || null,
+    // Written out as well as hashed: the hash says two sessions differ, this
+    // says how, without needing the build that produced it to ask.
+    bluff: settings.autopilot.bluff.enabled ? settings.autopilot.bluff.level : null,
     // The strategy, as one comparable token. App version + every chart in
-    // force, hashed — sessions with different hashes are different bots and
-    // must never share a winrate. The verdict machinery keys on this.
+    // force + the bluff dial, hashed — sessions with different hashes are
+    // different bots and must never share a winrate. The verdict machinery
+    // keys on this.
+    //
+    // The dial is in the hash and not merely alongside it, and that is the
+    // whole reason it is safe to ship. A user at level 9 is playing a
+    // measurably different strategy — replayed over the recorded corpus it bets
+    // 82% more often and puts air into a crowd 255 times where the default does
+    // it never — and pooling those hands with everyone else's would poison the
+    // fleet baseline exactly the way opponent-reads sessions once did. Off is
+    // hashed as "off" rather than as a level, so every default install shares
+    // one hash whatever number is sitting behind the disabled switch.
     strategyHash: createHash('sha256')
       .update(`${app.getVersion()}
-${chartFingerprint()}`)
+${chartFingerprint()}
+bluff:${settings.autopilot.bluff.enabled ? settings.autopilot.bluff.level : 'off'}`)
       .digest('hex')
       .slice(0, 16),
     limits: {
@@ -891,21 +929,63 @@ async function tick(): Promise<void> {
       // sit-out clock, and long past any redraw.
       benchedNoChipsPasses++;
       if (benchedNoChipsPasses >= BENCHED_NO_CHIPS_HALT) {
-        // Book the hand that emptied the seat, at zero, before stopping.
+        // Book the hand that emptied the seat, at zero, before stopping —
+        // but only where the hand can account for the money.
         //
         // The stack guard is right to refuse an unreadable zero in general — a
-        // dropped read is not a bust — but it has now been wrong for five
-        // passes running, and there is evidence it never had: the client is
-        // refusing to deal to this seat. A client does not bench a player who
-        // has chips. That settles what the read could not.
-        //
-        // Without this the hand that busted is booked at its pre-shove stack,
+        // dropped read is not a bust — and the bench is real evidence against
+        // it: a client does not bench a player who has chips. Without booking
+        // something here the hand that busted is banked at its pre-shove stack,
         // because `settleHand` measures against `lastStackBB` and the guard has
-        // been holding the old figure the whole time. It is exactly how a
-        // 75.5bb stack-off was recorded as −5bb on 2026-08-16 — the loss did
-        // not appear anywhere in the session at all.
-        lastStackBB = 0;
-        stackPending = null;
+        // been holding the old figure the whole time. That is how a 75.5bb
+        // stack-off was recorded as −5bb on 2026-08-16, the loss appearing
+        // nowhere in the session at all.
+        //
+        // But a bench proves the client will not deal to this seat. It does not
+        // prove where the money went, and booking a bust on that alone was
+        // wrong often enough to matter: on the 2026-08-21 fleet round this path
+        // wrote 12 hands worth −605.8bb, a third of the whole cohort's net,
+        // and several of them had hero raising 2.5bb preflop with nothing else
+        // on the record before the seat emptied. A player who is moved between
+        // tables, kicked, or dropped by the client still has their chips.
+        //
+        // So the same rule that governs every other pass decides it: hero
+        // cannot lose more than this hand's pot ever held. Where the pot
+        // accounts for the fall it is a bust and it is banked; where it does
+        // not, the money left with hero, and inventing the loss is worse than
+        // admitting the seat is gone.
+        //
+        // The ceiling is the live hand's pot or the one just settled: the bench
+        // routinely arrives a beat after the boundary, and the pot that took
+        // the money is the same pot either way.
+        const ceilingBB = Math.max(handMaxPotBB, lastHandMaxPotBB);
+        const banked = reconcileStack(
+          { stack: lastStackBB, pending: stackPending },
+          0,
+          ceilingBB,
+          true,
+          ceilingBB,
+        );
+        const bustExplained = banked.stack === 0;
+        if (bustExplained) {
+          lastStackBB = 0;
+          stackPending = null;
+        } else {
+          // On the record as its own event: this is the one place the app
+          // knowingly declines to book a stack it can see is gone, and a
+          // dataset that cannot find these hands cannot audit the decision.
+          recorder.write('observation', {
+            what: 'seat-emptied-unexplained',
+            heldStackBB: round2(lastStackBB),
+            handMaxPotBB: round2(ceilingBB),
+            handCommittedBB: round2(handCommittedBB),
+          });
+          logger.warn(
+            `[autopilot] the seat is empty but this hand's pot never held more than ` +
+              `${ceilingBB.toFixed(1)}bb, so a ${lastStackBB.toFixed(1)}bb stack did not lose it here — ` +
+              'stopping without booking a bust',
+          );
+        }
         if (actedSignature) {
           handsPlayed++;
           actedSignature = '';
@@ -915,9 +995,13 @@ async function tick(): Promise<void> {
           settlePendingAt = Date.now();
         }
         halt(
-          'busted',
-          'The client is sitting you out and there are no chips readable in your seat — stopping. ' +
-            'Buy back in and start again when you want to keep playing.',
+          bustExplained ? 'busted' : 'seat-lost',
+          bustExplained
+            ? 'The client is sitting you out and there are no chips readable in your seat — stopping. ' +
+                'Buy back in and start again when you want to keep playing.'
+            : 'Your seat is empty but the pot never held enough to explain it — stopping without ' +
+                'booking a loss. Check whether you were moved, removed, or dropped by the client; ' +
+                `${lastStackBB.toFixed(1)}bb is still on the record as yours.`,
         );
         return;
       }
@@ -1039,7 +1123,10 @@ async function tick(): Promise<void> {
     // a new hand appearing (the award, if any, has been paid by then) or the
     // grace expiring with the table still empty.
     if (settlePendingAt > 0 && (table.turn !== 'no-hand' || Date.now() - settlePendingAt >= SETTLE_GRACE_MS)) {
-      settleHand(cfg);
+      // When it is the new hand that fired this, hero's blind for it is already
+      // out of the stack and has to be handed back before the old hand is
+      // banked. On the grace path the table is still empty and this is zero.
+      settleHand(cfg, blindCarryFrom(table));
       settlePendingAt = 0;
       // Settle first, clear after. The initiative flag used to be cleared
       // before the settle, so every hand event ever recorded said hero was
@@ -1081,11 +1168,13 @@ async function tick(): Promise<void> {
       // safer of the two failures and, unlike today's, a visible one: the money
       // lands on the record as a rebuy event instead of disappearing into a
       // hand result as winnings nobody won.
-      const arrived = lastStackBB - handStartStackBB;
+      // Against the baseline *after* the blind, or the blind sitting inside it
+      // reads as a top-up that is one blind short of the real one.
+      const arrived = lastStackBB - (handStartStackBB - handBlindPostedBB);
       if (arrived > REBUY_MIN_BB) {
         recorder.write('rebuy', {
           addedBB: round2(arrived),
-          fromBB: round2(handStartStackBB),
+          fromBB: round2(handStartStackBB - handBlindPostedBB),
           toBB: round2(lastStackBB),
           note: 'top-up after the next hand was dealt',
         });
@@ -1094,7 +1183,8 @@ async function tick(): Promise<void> {
             'booked as a top-up, not a result',
         );
         startStackBB += arrived;
-        handStartStackBB = lastStackBB;
+        // The blind stays out of the new baseline, so this hand still pays it.
+        handStartStackBB = lastStackBB + handBlindPostedBB;
         push();
       }
       handCommittedBB = Math.max(handCommittedBB, handStartStackBB - lastStackBB);
@@ -1341,11 +1431,11 @@ async function tick(): Promise<void> {
       // Never while a settle is held open — the whole point of the hold is
       // that money arriving right after a hand is the hand's, not a deposit.
       if (table.turn === 'no-hand' && !actedSignature && settlePendingAt === 0 && table.heroIndex >= 0) {
-        const moved = lastStackBB - handStartStackBB;
+        const moved = lastStackBB - (handStartStackBB - handBlindPostedBB);
         if (Math.abs(moved) > REBUY_MIN_BB) {
           recorder.write('rebuy', {
             addedBB: round2(moved),
-            fromBB: round2(handStartStackBB),
+            fromBB: round2(handStartStackBB - handBlindPostedBB),
             toBB: round2(lastStackBB),
             note:
               moved > 0
@@ -1357,7 +1447,7 @@ async function tick(): Promise<void> {
               'booked as a rebuy/adjustment, not a result',
           );
           startStackBB += moved;
-          handStartStackBB = lastStackBB;
+          handStartStackBB = lastStackBB + handBlindPostedBB;
           push();
         }
       }
@@ -2438,10 +2528,30 @@ function trustStack(
   }
 }
 
-function settleHand(cfg: AppSettings['autopilot']): void {
+/**
+ * What hero has already posted into the next hand, when a new hand is what
+ * triggered the settle. See `blindCarryBB` for why it has to come back.
+ */
+function blindCarryFrom(table: DomTable | null): number {
+  if (!table || table.heroIndex < 0) return 0;
+  const hero = table.seats[table.heroIndex];
+  if (!hero) return 0;
+  return blindCarryBB(table.turn !== 'no-hand' && hero.dealtIn, hero.betBB, hero.betSource !== null);
+}
+
+/**
+ * `carryBB` is the next hand's blind, already out of `lastStackBB` because the
+ * client took it before this settle fired. It is added back for the length of
+ * this function — the hand is banked at the stack it truly ended on, and the
+ * next hand's baseline is that same figure, so the blind lands inside the
+ * result of the hand that actually paid it. `lastStackBB` itself is left alone:
+ * it is the live stack, and the blind really has gone.
+ */
+function settleHand(cfg: AppSettings['autopilot'], carryBB = 0): void {
   if (tiltHandsLeft > 0) tiltHandsLeft--;
 
-  const lost = handStartStackBB - lastStackBB;
+  const settleStackBB = lastStackBB + carryBB;
+  const lost = handStartStackBB - settleStackBB;
 
   // The result of the hand, on a hand boundary — the one place the outcome is
   // knowable. Without this the log has every decision and no way to score any
@@ -2453,12 +2563,12 @@ function settleHand(cfg: AppSettings['autopilot']): void {
     recorder.write('observation', { what: 'showdown', name: sd.name, cards: sd.cards, board: sd.board });
   }
 
-  const resultBB = round2(lastStackBB - handStartStackBB);
+  const resultBB = round2(settleStackBB - handStartStackBB);
   recorder.write('hand', {
     n: handsPlayed,
     resultBB,
-    stackBB: round2(lastStackBB),
-    netBB: round2(lastStackBB - startStackBB),
+    stackBB: round2(settleStackBB),
+    netBB: round2(settleStackBB - startStackBB),
     heroWasAggressor: heroRaisedPreflop,
     // What the hand cost at its deepest, not what it ended costing. A hand
     // that committed 84% of the stack and got there is indistinguishable from
@@ -2469,7 +2579,9 @@ function settleHand(cfg: AppSettings['autopilot']): void {
   handCommittedBB = 0;
   // Cleared only once the hand's books are closed: the losing stack is read at
   // the boundary, after the pot has been swept, so this hand's pot has to still
-  // vouch for this hand's loss when settleHand banks it above.
+  // vouch for this hand's loss when settleHand banks it above. Handed on rather
+  // than simply dropped — see `lastHandMaxPotBB`.
+  lastHandMaxPotBB = handMaxPotBB;
   handMaxPotBB = 0;
 
   // The tripwire between the two accounting paths. They are equal by
@@ -2478,17 +2590,17 @@ function settleHand(cfg: AppSettings['autopilot']): void {
   // means an accounting path broke, and the disagreement is worth exactly one
   // loud line per new bb of drift rather than one per hand.
   sumResultBB += resultBB;
-  const driftBB = round2(sumResultBB - (lastStackBB - startStackBB));
+  const driftBB = round2(sumResultBB - (settleStackBB - startStackBB));
   if (Math.abs(driftBB - lastDriftWarnBB) > 1) {
     recorder.write('observation', {
       what: 'accounting-drift',
       driftBB,
       sumResultBB: round2(sumResultBB),
-      netBB: round2(lastStackBB - startStackBB),
+      netBB: round2(settleStackBB - startStackBB),
     });
     logger.warn(
       `[autopilot] accounting drift: per-hand results sum to ${sumResultBB.toFixed(1)}bb but the stack says ` +
-        `${(lastStackBB - startStackBB).toFixed(1)}bb — one of the two paths is wrong, do not trust this session's totals`,
+        `${(settleStackBB - startStackBB).toFixed(1)}bb — one of the two paths is wrong, do not trust this session's totals`,
     );
     lastDriftWarnBB = driftBB;
   }
@@ -2505,7 +2617,11 @@ function settleHand(cfg: AppSettings['autopilot']): void {
       tone: 'warn',
     });
   }
-  handStartStackBB = lastStackBB;
+  // The next hand starts from where this one ended, blind included — which is
+  // the point of the carry: the blind hero has just posted is now *inside* the
+  // next hand's baseline, so the next hand's result pays for it.
+  handStartStackBB = settleStackBB;
+  handBlindPostedBB = carryBB;
 }
 
 /**
@@ -2690,6 +2806,7 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
     committedBB: Math.max(0, handCommittedBB),
     style: settings.style,
     tuning: tuningFor(settings),
+    bluff: settings.autopilot.bluff,
     readConfidence: 1,
     simIterations: settings.simIterations,
   };

@@ -7,13 +7,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import {
+  BLUFF_MAX_LEVEL,
+  BLUFF_MIN_LEVEL,
   DEFAULT_AUTOPILOT,
+  DEFAULT_BLUFF,
   DEFAULT_HUMANIZE,
   DEFAULT_SETTINGS,
   DEFAULT_MIX,
   DEFAULT_THOUGHT_HUD,
   PROFILE_LIMITS,
   type AppSettings,
+  type BluffSettings,
   type StrategyProfile,
   type AutopilotSettings,
   type HudSettings,
@@ -201,7 +205,25 @@ function mergeAutopilot(loaded: Partial<AutopilotSettings> | undefined): Autopil
         : d.dealOption,
     humanize: mergeHumanize(loaded.humanize),
     mix: mergeMix(loaded.mix),
+    bluff: mergeBluff(loaded.bluff),
     blockedPlayers: cleanBlockedPlayers(loaded.blockedPlayers),
+  };
+}
+
+/**
+ * The bluff dial, clamped to its own range.
+ *
+ * An install that predates the dial has no `bluff` key at all, and the default
+ * is off — so upgrading never turns aggression on under somebody who did not
+ * ask for it. The level is clamped rather than trusted for the usual reason: a
+ * hand-edited 500 would ask the engine for relief worth five pots.
+ */
+function mergeBluff(loaded: Partial<BluffSettings> | undefined): BluffSettings {
+  const d = DEFAULT_BLUFF;
+  if (!loaded || typeof loaded !== 'object') return { ...d };
+  return {
+    enabled: bool(loaded.enabled, d.enabled),
+    level: Math.round(num(loaded.level, d.level, BLUFF_MIN_LEVEL, BLUFF_MAX_LEVEL)),
   };
 }
 

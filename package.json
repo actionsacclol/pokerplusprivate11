@@ -1,7 +1,7 @@
 {
   "name": "krypt-poker-plus",
   "productName": "Krypt Poker+",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Unattended No-Limit Holdâ€™em autopilot. Reads the clientâ€™s own DOM, solves the spot with a real equity engine, tracks the table, and plays the hand.",
   "main": "dist-electron/main.js",
   "author": {

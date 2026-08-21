@@ -723,3 +723,134 @@ test('the 3-bet charts are value-only now — no more dead bluffs into a 25% fol
   );
   assert.notEqual(d.action, 'RAISE', `A5s must not 3-bet this pool (got ${d.action}: ${d.reasons.join(' | ')})`);
 });
+
+// ── The realisation haircut on a hand that is ahead of the callers ────────
+//
+// `calledRealisationFactor` prices a bet that gets called at a discount, and
+// every word of its reasoning is about a weak hand: it gives up on the next
+// street having paid for the privilege. Applied to a hand that is AHEAD of the
+// range that called, it inverted the decision — 55% against the callers priced
+// at 46%, a value bet rewritten as a losing one.
+//
+// Measured on 1.6.0 data: 154 of 165 heads-up spots where hero held the
+// initiative and nobody had bet were checked with "fold equity is not enough
+// to bet into this range", at a mean equity of 49%. Replaying all 2,537
+// recorded postflop spots, the taper turns 59 checks into bets and zero bets
+// into checks, and every one of the 59 is a hand ahead of the calling range.
+//
+// The three spots below are lifted verbatim from that replay, so each one
+// genuinely flips: disable the taper and they check again.
+
+test('two pair on the turn with the initiative is bet, not checked back', () => {
+  // Recorded: A6 on 7d 7h Ad 4c, 80% equity heads-up, and it checked because
+  // betting scored 5.68bb against 5.79bb for checking.
+  const d = decide(
+    spot({
+      hero: c('6c Ac'),
+      board: c('7d 7h Ad 4c'),
+      potBB: 7.5,
+      toCallBB: 0,
+      heroStackBB: 273.5,
+      effectiveStackBB: 83.2,
+      position: 'BTN',
+      seats: 2,
+      villains: 1,
+      villainPosition: 'BB',
+      villainCalledPreflop: true,
+      heroWasAggressor: true,
+      committedBB: 3,
+    }),
+  );
+  assert.ok(d.action === 'BET' || d.action === 'ALL-IN', `expected a value bet, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('top pair on the flop with the initiative is bet, not checked back', () => {
+  // Recorded: A6 on Kc Qs Ac, 66% equity, checked at "47% fold equity is not
+  // enough to bet into this range".
+  const d = decide(
+    spot({
+      hero: c('Ah 6s'),
+      board: c('Kc Qs Ac'),
+      potBB: 5,
+      toCallBB: 0,
+      heroStackBB: 119.45,
+      effectiveStackBB: 22.65,
+      position: 'BTN',
+      seats: 2,
+      villains: 1,
+      villainPosition: 'BB',
+      villainCalledPreflop: true,
+      heroWasAggressor: true,
+      committedBB: 2,
+    }),
+  );
+  assert.ok(d.action === 'BET' || d.action === 'ALL-IN', `expected a value bet, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('a made straight on the turn is bet, not checked back', () => {
+  // Recorded: 98s on 5h 6h 8d 3h — a pair and an open-ender, 65% equity,
+  // checked at "32% fold equity is not enough".
+  const d = decide(
+    spot({
+      hero: c('9c 8c'),
+      board: c('5h 6h 8d 3h'),
+      potBB: 8.4,
+      toCallBB: 0,
+      heroStackBB: 138.5,
+      effectiveStackBB: 138.5,
+      position: 'BTN',
+      seats: 2,
+      villains: 1,
+      villainPosition: 'BB',
+      villainCalledPreflop: true,
+      heroWasAggressor: true,
+      committedBB: 3.7,
+    }),
+  );
+  assert.ok(d.action === 'BET' || d.action === 'ALL-IN', `expected a value bet, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('the taper cannot manufacture a bluff — air still checks heads-up', () => {
+  // Seven-high on a board that misses it entirely. Behind anything that calls,
+  // so the haircut is untouched and nothing here changes. Across the whole
+  // 2,537-spot replay, zero new bets were made by a hand behind the callers.
+  const d = decide(
+    spot({
+      hero: c('7c 2d'),
+      board: c('Ah Kd Qs'),
+      potBB: 6,
+      toCallBB: 0,
+      heroStackBB: 94,
+      effectiveStackBB: 94,
+      position: 'BTN',
+      seats: 6,
+      villains: 1,
+      villainPosition: 'BB',
+      villainCalledPreflop: true,
+      heroWasAggressor: true,
+    }),
+  );
+  assert.equal(d.action, 'CHECK', `expected a check, got ${d.action}: ${d.reasons.join(' | ')}`);
+});
+
+test('naked air into a crowd still checks — the multiway guard is untouched', () => {
+  // King-high into three players on 8-6-2, the 16bb hand the multiway-air guard
+  // exists for. Hero is far behind any calling range, so the taper never fires.
+  const d = decide(
+    spot({
+      hero: c('Kc 3d'),
+      board: c('8h 6c 2s'),
+      potBB: 12,
+      toCallBB: 0,
+      heroStackBB: 88,
+      effectiveStackBB: 88,
+      position: 'CO',
+      seats: 6,
+      villains: 3,
+      villainPosition: 'BB',
+      villainCalledPreflop: true,
+      heroWasAggressor: true,
+    }),
+  );
+  assert.equal(d.action, 'CHECK', `expected a check, got ${d.action}: ${d.reasons.join(' | ')}`);
+});

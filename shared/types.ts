@@ -312,9 +312,13 @@ export interface CardBookState {
 // place as the rest of the settings, without reaching into the engine barrel.
 export type { HumanizeSettings, HumanizePresetName, MixSettings } from './poker/humanize';
 export { DEFAULT_HUMANIZE, DEFAULT_MIX, HUMANIZE_PRESETS } from './poker/humanize';
+export type { BluffSettings } from './poker/bluff';
+export { DEFAULT_BLUFF, BLUFF_MIN_LEVEL, BLUFF_MAX_LEVEL, bluffRelief, describeBluff } from './poker/bluff';
 
 import type { HumanizeSettings, MixSettings } from './poker/humanize';
 import { DEFAULT_HUMANIZE, DEFAULT_MIX } from './poker/humanize';
+import type { BluffSettings } from './poker/bluff';
+import { DEFAULT_BLUFF } from './poker/bluff';
 
 export interface AutopilotSettings {
   /** How often to look at the table. */
@@ -366,6 +370,21 @@ export interface AutopilotSettings {
    * changes which action it is. It deserves its own switch and its own blame.
    */
   mix: MixSettings;
+  /**
+   * How willing the engine is to put money in without a hand.
+   *
+   * Off by default, and off is the engine exactly as it was before the dial
+   * existed — replaying every recorded spot with it disabled moves none of
+   * them. It is here rather than under the strategy profiles because it is a
+   * preference about risk rather than a read on the game, and because a user
+   * who wants to gamble should not have to build a profile to do it.
+   *
+   * The numbers behind the levels, and what the measured pool does about them,
+   * live in shared/poker/bluff.ts. The short version: heads-up it is buying
+   * something real, multiway it is not, and the top of the dial is not a
+   * winning setting.
+   */
+  bluff: BluffSettings;
   /**
    * Usernames the loop refuses to play against. If any of them is dealt into
    * the hand, the run stops rather than acting — for avoiding a specific
@@ -490,6 +509,7 @@ export const DEFAULT_AUTOPILOT: AutopilotSettings = {
   dealOption: 'mixed',
   humanize: { ...DEFAULT_HUMANIZE },
   mix: { ...DEFAULT_MIX },
+  bluff: { ...DEFAULT_BLUFF },
   blockedPlayers: [],
 };
 

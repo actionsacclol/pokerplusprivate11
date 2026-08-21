@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reconcileStack } from './.build/accounting.mjs';
+import { blindCarryBB, reconcileStack, MAX_BLIND_CARRY_BB } from './.build/accounting.mjs';
 
 // Drive a sequence of reads through the guard, returning the trusted stack after
 // each, exactly as the autopilot loop does.
@@ -215,4 +215,142 @@ test('the pot rule still governs while hero is in the hand', () => {
   // is the ceiling and a genuine bust into a big pot lands immediately.
   const s = reconcileStack({ stack: 99, pending: null }, 0, 100, true, 100, null);
   assert.equal(s.stack, 0, 'a real bust into a pot that accounts for it is believed');
+});
+
+// ── The blind carry ────────────────────────────────────────────────────────
+//
+// The settle is held open until the pot award lands, and fires on "a new hand
+// appeared" or "four seconds passed", whichever comes first. On the first of
+// those the client has already taken hero's blind for the new hand, so the
+// settling stack is short by it — hand N was charged hand N+1's blind, and hand
+// N+1 never saw its own. Measured on 5,585 hands of 1.6.0 data: a lone preflop
+// fold in the big blind averaged -0.487bb where it must be exactly -1.00.
+//
+// `settle` below is the arithmetic of `settleHand`, so these pin the shape of
+// the fix and not just the helper.
+function settle({ baseline, stack, carry }) {
+  const settleStack = stack + carry;
+  return { resultBB: settleStack - baseline, nextBaseline: settleStack };
+}
+
+test('a fold in the big blind costs exactly the big blind', () => {
+  // 100bb hero. The hand ends, hero folds having posted 1bb, and the settle
+  // fires because the next hand was dealt — by which point hero has posted the
+  // small blind for it and the stack reads 98.5.
+  const carry = blindCarryBB(true, 0.5, true);
+  const { resultBB, nextBaseline } = settle({ baseline: 100, stack: 98.5, carry });
+  assert.equal(resultBB, -1, 'the hand pays its own blind, not the next one');
+  assert.equal(nextBaseline, 99, 'and the next hand starts before its own blind');
+});
+
+test('the next hand then pays its own blind too', () => {
+  // Continuing: hero folds the small blind, the next hand is dealt and hero
+  // posts nothing on the button, so the stack reads 98.5 with no carry.
+  const { resultBB } = settle({ baseline: 99, stack: 98.5, carry: blindCarryBB(true, 0, true) });
+  assert.equal(resultBB, -0.5, 'the small blind lands on the hand that posted it');
+});
+
+test('a fold out of the blinds costs nothing', () => {
+  // The failure this fixes was under the gun reading -0.494bb on average
+  // because it was being charged the big blind hero posted for the next hand.
+  const carry = blindCarryBB(true, 1, true);
+  const { resultBB } = settle({ baseline: 100, stack: 99, carry });
+  assert.equal(resultBB, 0, 'folding from a live position is free');
+});
+
+test('the grace path carries nothing — the table is still empty', () => {
+  // No new hand, so no blind has been posted and the settling stack is already
+  // right. This is the path that was always correct and must stay untouched.
+  assert.equal(blindCarryBB(false, 0, true), 0);
+  const { resultBB } = settle({ baseline: 100, stack: 88, carry: blindCarryBB(false, 0, true) });
+  assert.equal(resultBB, -12, 'a real loss settles unchanged');
+});
+
+test('an unread bet is not a zero bet, and is never carried', () => {
+  // Same rule as the stack guard above: this client draws no chips for a seat
+  // that has not posted, which is indistinguishable from chips that were
+  // missed. Guessing either way is how phantom money gets booked.
+  assert.equal(blindCarryBB(true, 1, false), 0, 'no source means no evidence');
+  assert.equal(blindCarryBB(true, Number.NaN, true), 0);
+  assert.equal(blindCarryBB(true, -3, true), 0);
+});
+
+test('a voluntary bet cannot be carried back into the previous hand', () => {
+  // If a pass somehow arrives late enough to see hero already raising in the
+  // new hand, the old hand must not be credited with the raise. The cap is a
+  // missed-blind post: a small and a big blind together.
+  assert.equal(blindCarryBB(true, 12, true), MAX_BLIND_CARRY_BB);
+  assert.equal(MAX_BLIND_CARRY_BB, 1.5);
+});
+
+test('results still telescope to the session net across a carry', () => {
+  // The tripwire in settleHand compares the sum of per-hand results against the
+  // stack's own story. The carry moves both sides together or it has broken the
+  // thing it was meant to fix.
+  let baseline = 100;
+  let sum = 0;
+  // Three hands: fold the BB, fold the SB, win 10bb on the button.
+  const passes = [
+    { stack: 98.5, carry: 0.5 }, // settled as the next hand was dealt
+    { stack: 98.5, carry: 0 },   // settled on the grace, hero out of the blinds
+    { stack: 108.5, carry: 0 },
+  ];
+  for (const p of passes) {
+    const { resultBB, nextBaseline } = settle({ baseline, stack: p.stack, carry: p.carry });
+    sum += resultBB;
+    baseline = nextBaseline;
+  }
+  assert.equal(sum, 8.5, 'a blind, a blind and a 10bb pot');
+  assert.equal(baseline - 100, 8.5, "and the stack's own story agrees");
+});
+
+// ── Bust, or a seat that emptied with chips in it ──────────────────────────
+//
+// When the client benches hero and prints no chips for five passes running,
+// the autopilot used to write the stack to zero and book the hand as a bust,
+// on the reasoning that a client does not bench a player who has chips. On the
+// 2026-08-21 fleet round that path wrote 12 hands worth -605.8bb — a third of
+// the whole cohort's net — and several of them had hero raising 2.5bb preflop
+// with nothing else on the record before the seat emptied. A player who is
+// moved, kicked or dropped still has their chips.
+//
+// The decision now goes through the same ceiling as every other pass: hero
+// cannot lose more than the hand's pot ever held. `bench` is that call.
+function bench(heldStack, potCeiling) {
+  return reconcileStack({ stack: heldStack, pending: null }, 0, potCeiling, true, potCeiling).stack === 0;
+}
+
+test('a real bust is still booked — the pot accounts for the stack', () => {
+  // nonamesign2 2026-08-18T00-49-34 hand 78: hero shoved the river, the pot
+  // reached 357.5bb, and the seat emptied. That is a bust and it has to land,
+  // or the loss appears nowhere — the 2026-08-16 failure, where a 75.5bb
+  // stack-off was recorded as -5bb.
+  assert.equal(bench(107, 357.5), true);
+});
+
+test('a 2.5bb preflop raise does not explain a 42bb seat', () => {
+  // whaenth 2026-08-18T16-40-56 hand 15: `p:RAISE` and nothing else on the
+  // record, then the seat emptied and -42.2bb was booked against it. The pot
+  // this hand reached cannot have taken a 42bb stack.
+  assert.equal(bench(42.2, 6), false);
+});
+
+test('the other unexplained seats from that round are all refused', () => {
+  // xanntu 2026-08-19T15-24-13 h46, nonamesign2 h27, h13, h128 — each a small
+  // preflop pot against a stack many times its size.
+  for (const [held, pot] of [[64, 12], [32, 5], [31.5, 7], [28.5, 4]]) {
+    assert.equal(bench(held, pot), false, `${held}bb must not be booked against a ${pot}bb pot`);
+  }
+});
+
+test('a stack already known to be zero needs no pot at all', () => {
+  // The ordinary bust: the hand settled at zero before the bench arrived, so
+  // there is nothing left to book and no evidence is required.
+  assert.equal(bench(0, 0), true);
+});
+
+test('an all-in that got there is booked even on a modest pot', () => {
+  // Hero is short and shoves 12bb into a pot that reaches 26. The fall is
+  // inside what the pot held, so it lands at once.
+  assert.equal(bench(12, 26), true);
 });

@@ -114,6 +114,21 @@ await build({
 
 console.log('[tests] stack guard bundled to tests/.build/accounting.mjs');
 
+// The session-ownership rule. Pure and away from Electron for the same reason
+// as the stack guard: it decides which of two recorders may take the file, and
+// getting it wrong loses whole runs' worth of metadata silently.
+await build({
+  entryPoints: [path.join(root, 'shared', 'recording.ts')],
+  outfile: path.join(root, 'tests', '.build', 'recording.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] session-ownership rule bundled to tests/.build/recording.mjs');
+
 // The two page-side scripts. Their bodies need a browser to run, but building
 // the source string does not — and that string is where the injected patterns
 // either survive or silently do not.

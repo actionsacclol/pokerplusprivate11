@@ -31,7 +31,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { DomTable } from '@shared/types';
+import { mayTakeSession, type RecorderOwner } from '@shared/recording';
 import { logger } from './logger';
+
+export type { RecorderOwner };
 
 export type RecordKind =
   | 'session-start'
@@ -66,6 +69,8 @@ let startedAt = 0;
 let seq = 0;
 let frameCount = 0;
 let snapshotCount = 0;
+/** Which half of the app opened the open session. See `mayTakeSession`. */
+let owner: RecorderOwner = 'autopilot';
 
 function root(): string {
   return path.join(app.getPath('userData'), 'sessions');
@@ -91,9 +96,18 @@ export function currentSession(): { id: string; dir: string; startedAt: number }
 /**
  * Open a new session file. Safe to call when one is already open — the old one
  * is closed first, so a restart never interleaves two runs into one file.
+ *
+ * Except where the open session outranks the caller: see `RecorderOwner`. An
+ * advisor start joins the autopilot's session and returns its id rather than
+ * replacing it.
  */
-export function start(meta: Record<string, unknown> = {}): string | null {
-  stop({ reason: 'superseded by a new session' });
+export function start(meta: Record<string, unknown> = {}, by: RecorderOwner = 'autopilot'): string | null {
+  if (!mayTakeSession(fd === null ? null : owner, by)) {
+    logger.info(`[recorder] autopilot is already recording to ${sessionId} — advising into that session`);
+    return sessionId;
+  }
+  stop({ reason: 'superseded by a new session' }, by);
+  owner = by;
 
   const now = new Date();
   sessionId = stamp(now);
@@ -148,8 +162,15 @@ export function start(meta: Record<string, unknown> = {}): string | null {
   return sessionId;
 }
 
-export function stop(meta: Record<string, unknown> = {}): void {
+export function stop(meta: Record<string, unknown> = {}, by: RecorderOwner = 'autopilot'): void {
   if (fd === null) return;
+  // Switching the advisor off is not a reason to stop the autopilot's
+  // recording. It used to be, and those runs end mid-session under "stopped
+  // listening" with the rest of their hands nowhere. See `mayTakeSession`.
+  if (!mayTakeSession(owner, by)) {
+    logger.info(`[recorder] leaving ${sessionId} open — it belongs to the autopilot, not the advisor`);
+    return;
+  }
   write('session-end', { ...meta, frames: frameCount });
   try {
     fs.closeSync(fd);
