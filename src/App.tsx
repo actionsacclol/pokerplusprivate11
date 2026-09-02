@@ -11,6 +11,7 @@ import { History } from './pages/History';
 import { Players } from './pages/Players';
 import { Settings } from './pages/Settings';
 import { Strategy } from './pages/Strategy';
+import { Lab } from './pages/Lab';
 import { Table } from './pages/Table';
 import { Onboarding } from './pages/Onboarding';
 
@@ -45,6 +46,7 @@ export default function App() {
             {route === 'cards' && <Cards />}
             {route === 'players' && <Players />}
             {route === 'strategy' && <Strategy />}
+            {route === 'lab' && <Lab />}
             {route === 'history' && <History />}
             {route === 'console' && <Console />}
             {route === 'settings' && <Settings />}

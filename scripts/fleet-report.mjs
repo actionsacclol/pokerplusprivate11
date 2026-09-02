@@ -171,7 +171,18 @@ for (const file of files()) {
         // recorder's between-hands rebuy check and lands inside that hand's
         // result. You cannot win 20bb having never put a chip in, so this is a
         // deposit and it is not poker winnings.
-        const phantom = Number.isFinite(committed) && result >= PHANTOM_WIN_BB && committed <= 1;
+        //
+        // Unless the chip went in as a shove. `heroCommittedBB` reads 0 on
+        // all-in hands — the commit accumulator never sees the jam land, the
+        // seat's chips vanish with the seat — so on the 2026-09-01 round this
+        // rule as first written labelled 11 real wins (TT jams 14bb, wins 25;
+        // AA raises for the stack, wins 35.5) as deposits: 568bb stripped from
+        // a -635bb cohort. A hand with an all-in, or a raise for nine-tenths
+        // of the stack, put its money in whatever the accumulator says.
+        const shoved = acted.some(
+          (d) => d.action === 'ALL-IN' || (Number.isFinite(d.sizeBB) && Number.isFinite(d.stackBB) && d.sizeBB >= d.stackBB * 0.9),
+        );
+        const phantom = Number.isFinite(committed) && result >= PHANTOM_WIN_BB && committed <= 1 && !shoved;
         if (phantom) {
           user.phantomWins++;
           user.phantomWinBB += result;

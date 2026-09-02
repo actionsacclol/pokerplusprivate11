@@ -49,7 +49,15 @@ export type RecordKind =
   | 'observation'
   // Money that moved outside a hand — a top-up or an unexplained drop. Its own
   // kind rather than an observation so no result query can sum one in.
-  | 'rebuy';
+  | 'rebuy'
+  // The table's hand history, everybody included, rebuilt from the reads by
+  // shared/handHistory.ts: the roster at the deal, one `act` per seat per
+  // decision with its size and think time, cards shown, and every seat's
+  // result plus the rake when the pot is awarded.
+  | 'hand-start'
+  | 'act'
+  | 'cards'
+  | 'hand-end';
 
 export interface RecordEntry {
   /** Epoch milliseconds. */

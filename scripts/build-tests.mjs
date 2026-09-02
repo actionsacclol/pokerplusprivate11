@@ -180,3 +180,30 @@ await build({
 });
 
 console.log('[tests] run history bundled to tests/.build/run-history.mjs');
+
+// The simulator: the engine playing whole hands against the fitted pool. Same
+// reason as the engine bundle — extensionless imports, no Electron — and the
+// CLI (scripts/sim.mjs) imports this file rather than carrying a second copy.
+await build({
+  entryPoints: [path.join(root, 'shared', 'sim', 'index.ts')],
+  outfile: path.join(root, 'tests', '.build', 'sim.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node20',
+  logLevel: 'silent',
+});
+console.log('[tests] simulator bundled to tests/.build/sim.mjs');
+
+// The hand-history builder: table reads in, everybody's actions out. Pure, so
+// it replays a session's frames.jsonl offline — that is how it is validated.
+await build({
+  entryPoints: [path.join(root, 'shared', 'handHistory.ts')],
+  outfile: path.join(root, 'tests', '.build', 'hand-history.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'silent',
+});
+console.log('[tests] hand history bundled to tests/.build/hand-history.mjs');

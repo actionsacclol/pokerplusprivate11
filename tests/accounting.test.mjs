@@ -258,12 +258,32 @@ test('a fold out of the blinds costs nothing', () => {
   assert.equal(resultBB, 0, 'folding from a live position is free');
 });
 
-test('the grace path carries nothing — the table is still empty', () => {
-  // No new hand, so no blind has been posted and the settling stack is already
-  // right. This is the path that was always correct and must stay untouched.
+test('the grace path carries nothing while nothing has been posted', () => {
+  // The gap after a sweep, before the client has taken anybody's blind: hero's
+  // seat shows no cards, no fold marker and no chip, so it is not dealt in and
+  // the settling stack is already right.
   assert.equal(blindCarryBB(false, 0, true), 0);
   const { resultBB } = settle({ baseline: 100, stack: 88, carry: blindCarryBB(false, 0, true) });
   assert.equal(resultBB, -12, 'a real loss settles unchanged');
+});
+
+test('the grace path carries the blind once it has been posted', () => {
+  // Lifted from iyainaja44's 2026-08-21T23-49-49 frames, hand 5. Hero folds
+  // under the gun with 42bb. The pot is swept (pot 0, stack 42), the small
+  // blind posts (pot 0.5, stack 42), then hero's big blind posts — pot 1.5,
+  // stack 41, a 1bb chip in front of hero — all with the table still reading
+  // `no-hand`. The four-second grace expires there; the cards arrive six
+  // seconds later. The old gate returned 0 on this path and the hand booked
+  // -1, which is what every UTG fold on 1.7.0 averaged half the time.
+  const heroDealtIn = true; // a chip in front is how the seat reads as dealt in
+  const carry = blindCarryBB(heroDealtIn, 1, true);
+  assert.equal(carry, 1);
+  const { resultBB, nextBaseline } = settle({ baseline: 42, stack: 41, carry });
+  assert.equal(resultBB, 0, 'the UTG fold is free — the blind belongs to the next hand');
+  assert.equal(nextBaseline, 42, 'and the next hand starts before its own blind');
+  // That next hand: hero folds the big blind, moves to the button, posts nothing.
+  const next = settle({ baseline: nextBaseline, stack: 41, carry: blindCarryBB(false, 0, true) });
+  assert.equal(next.resultBB, -1, 'so the big blind lands on the hand that posted it');
 });
 
 test('an unread bet is not a zero bet, and is never carried', () => {

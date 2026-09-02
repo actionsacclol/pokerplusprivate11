@@ -1233,6 +1233,36 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const bluffRelieved = valueBet ? 0 : relief.marginRelief;
     const margin = pot * (styleMargin + Math.min(0, initiativeMargin) + donkPenalty + crowdPenalty - bluffRelieved);
 
+    // A value hand on the turn or river, heads-up, bets unless checking is
+    // *clearly* better — the model's coin flip goes to the bet.
+    //
+    // The response model scores these as a wash. Recorded: 8dTc on 6c9d7c7d8h,
+    // 88% equity, "betting 33% is worth 33.82bb against 33.78bb for checking";
+    // AK on AsJsKc8d3h at 84%, 70.07 against 69.80; a pair of sevens at 72%,
+    // 8.38 against 8.97. The margin then decides, and it decides check. What
+    // makes the two lines look equal is the call branch: the continuing range
+    // is modelled as the strong part of what checked, so being called scores
+    // below checking and only the fold branch pays for the bet.
+    //
+    // The pool does not call like that. Across 9,577 hands on 1.6.0 and 1.7.0,
+    // heads-up on the river with nobody having bet and 65-80% equity, the bets
+    // made +10.0bb a hand (23) and the checks +1.2 (17); at 80%+, +13.5 (74)
+    // against three checks. Turn, same cut: +7.3 (42) against +0.7 (18). The
+    // checks also did what the check EV never prices: seven of twenty strong
+    // river checks then faced a bet and folded, at -8.3bb each. Selection
+    // biased — the engine bet where the model liked it — but a gap of nine big
+    // blinds a hand across 150 spots is not the selection.
+    //
+    // So the bar is not "beat checking by the margin" but "not lose to it by
+    // more than a twentieth of the pot". `valueBet` (ahead of the callers) and
+    // `eq >= gate` (ahead of the range) both have to hold, so this cannot add a
+    // bluff or a thin stab; it can only turn a checked value hand into a bet.
+    // Heads-up only: multiway the check EV is honest, one caller is not the
+    // whole field. Flop untouched — there the gap was a bb and inside its
+    // error bar, and two streets of play still separate a bet from its result.
+    const valueTolerance =
+      valueBet && villains === 1 && (street === 'turn' || street === 'river') && eq >= gate ? pot * 0.05 : 0;
+
     // The continuation bet the response model cannot find on its own: heads-up
     // as the raiser on a dry, static board, betting small with the entire range
     // is the simplification solvers themselves converge on, and the pool this
@@ -1269,7 +1299,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // air into a crowd is stopped.
     const multiwayAir = villains >= 2 && eq < relief.multiwayAirFloor && !strongDraw;
 
-    if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin) {
+    if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin - valueTolerance) {
       action = best.total >= eff ? 'ALL-IN' : 'BET';
       sizeBB = Math.min(best.total, eff);
       ev = best.ev;
@@ -1313,6 +1343,16 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       action = 'CHECK';
       sizeBB = 0;
       ev = evCheck;
+      // The bet that lost to checking, on the record with its number, so a
+      // replay can re-score every bet-or-check decision without re-solving.
+      if (best) {
+        alternatives.push({
+          action: best.total >= eff ? 'ALL-IN' : 'BET',
+          sizeBB: Math.min(best.total, eff),
+          ev: best.ev,
+          note: 'the best bet the model found',
+        });
+      }
       if (multiwayAir) {
         reasons.push(
           `${strength.label} at ${(eq * 100).toFixed(0)}% against ${villains} players is a check — bluffing air into a multiway pot needs everyone to fold at once, and one caller leaves you betting the worst hand.`,

@@ -125,18 +125,31 @@ export const MAX_BLIND_CARRY_BB = 1.5;
  * of two accountings.
  *
  * So the blind is handed back to the hand it belongs to. `heroPostedBB` is what
- * hero has in front of them in the live hand; on the pass that settles, the
- * loop has not acted yet, so it can only be a blind or an ante. It is capped
- * anyway: a pass that arrives late enough to see a voluntary bet must not
- * credit the old hand with it.
+ * hero has in front of them; on the pass that settles, the loop has not acted
+ * yet, so it can only be a blind or an ante. It is capped anyway: a pass that
+ * arrives late enough to see a voluntary bet must not credit the old hand with
+ * it.
+ *
+ * The first cut of this (2026-08-21) only carried on the "new hand appeared"
+ * trigger, on the theory that the grace path settles against an empty table.
+ * It does not. Raw frames from 1.7.0 (2026-09-01, `research/fleet-2026-09-01.md`)
+ * show the client posting the blinds *during* the gap — the pot reads 0, then
+ * 0.5, then 1.5 with hero's chip in front and the stack already short — and the
+ * cards arriving five to ten seconds after that. The four-second grace expires
+ * in the middle of it, with `turn` still `no-hand`, and the gated carry returned
+ * zero. Measured: the fix left the mixture exactly where it was (BB fold-only
+ * -0.52, UTG -0.50). So the carry keys on hero's seat, not on the turn: after
+ * the sweep, chips in front of hero can only be a post. `heroDealtIn` is the
+ * seat's own signal — cards, a fold marker, or a bet in front — and is true on
+ * both paths once the blind is out.
  *
  * `betRead` is the honest-zero flag — this client renders no chips for a seat
  * that has not posted, which reads identically to a seat whose chips were
  * missed, and guessing on the difference is what the rest of this file exists
  * to stop.
  */
-export function blindCarryBB(handLive: boolean, heroPostedBB: number, betRead: boolean): number {
-  if (!handLive || !betRead) return 0;
+export function blindCarryBB(heroDealtIn: boolean, heroPostedBB: number, betRead: boolean): number {
+  if (!heroDealtIn || !betRead) return 0;
   if (!Number.isFinite(heroPostedBB) || heroPostedBB <= 0) return 0;
   return Math.min(heroPostedBB, MAX_BLIND_CARRY_BB);
 }

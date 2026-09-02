@@ -371,6 +371,41 @@ export function Autopilot() {
         )}
       </Section>
 
+      {/* The one lever the fleet data ranks above every strategy item. Across
+          9,577 hands on 1.6.0 and 1.7.0 the bot has never been positive at
+          0.01/0.02 and never negative at 0.05/0.1 or above. Stack depth is
+          deliberately NOT mentioned: cut by depth within a stake the winrate
+          shows no pattern that survives its error bar, so "buy in deeper" is
+          not something the data supports. Quoted rather than enforced: it is
+          the user's money and their choice of table. */}
+      <Section title="Stakes" description="Where the bot's edge actually shows up, measured on the fleet's own hands.">
+        <Card>
+          {state.running && state.chipsPerBB > 0 && state.chipsPerBB <= 0.02 && (
+            <div className="mb-3 flex items-start gap-2">
+              <Badge tone="warn">this table</Badge>
+              <span className="text-sm text-krypt-muted">
+                This is a 0.01/0.02 table — the one stake the bot has lost at in every round measured.
+              </span>
+            </div>
+          )}
+          <div className="text-xs font-semibold text-white mb-1.5">What the numbers say</div>
+          <p className="text-[11px] leading-relaxed text-krypt-muted">
+            Pooled over 9,577 fleet hands (rounds of 2026-08-21 and 2026-09-01, default settings): 0.01/0.02 ran
+            −14.6 bb/100 over 5,192 hands, 0.05/0.1 +19.9 over 2,289, and 0.1/0.2 +33.8 over 1,495. The error bars are
+            wide (±21 to ±50), but the sign has been the same in every round and for the one player who played two
+            stakes at volume.
+          </p>
+          <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+            The strategy is identical at every stake. What differs is the pool: micro tables are short-stacked, run
+            multiway, and fold less to bets, and the bot's edge is in getting paid by worse hands. Buy-in depth on its
+            own shows no measurable effect either way.
+          </p>
+          <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+            The cheapest improvement available: sit at 0.05/0.1 or above.
+          </p>
+        </Card>
+      </Section>
+
       <Section
         title="Dry run"
         description="Resolves the current spot and reports exactly which buttons it would click — without clicking any of them. Do this once on a live turn before arming it."

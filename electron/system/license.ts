@@ -438,7 +438,10 @@ async function fetchPack(): Promise<void> {
     // been reaching nobody and nothing would have shown it. The shipped charts
     // still carry on; that part was right. It just has to be visible.
     if (res.status !== 200) {
-      logger.warn(`[license] strategy pack not fetched (HTTP ${res.status}) — running on the shipped charts`);
+      // The server's own words, not just the status: the 403 this logged for
+      // weeks was "CSRF token missing" from the site's proxy, not a licence
+      // problem, and the number alone sent the diagnosis the wrong way.
+      logger.warn(`[license] strategy pack not fetched (HTTP ${res.status}: ${errorOf(res.json, res.status)}) — running on the shipped charts`);
       return;
     }
     if (!res.json?.charts) {

@@ -26,6 +26,7 @@ import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomT
 import { isValidCardSet, parseCards } from '@shared/poker/cards';
 import { tuningFor } from '@shared/poker/profiles';
 import { blindCarryBB, reconcileStack } from '@shared/accounting';
+import { HandHistoryBuilder } from '@shared/handHistory';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
 import { chartFingerprint, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
@@ -477,6 +478,10 @@ function halt(kind: AutopilotStop['kind'], message: string): void {
   logger.warn(`[autopilot] stopped — ${message}`);
   note({ kind: 'stop', headline: `Stopped — ${kind}`, detail: [message], tone: kind === 'manual' ? 'neutral' : 'bad' });
 
+  for (const ev of handHistory.flush(Date.now())) {
+    const { kind: k, ...data } = ev;
+    recorder.write(k, data);
+  }
   recorder.write('stop', { kind, message, handsPlayed, actionsTaken, netBB: lastStackBB - startStackBB });
   // Everything except a manual stop is something that needs explaining later,
   // and the explanation is on screen right now. Deliberately not awaited: a
@@ -612,6 +617,7 @@ export async function start(): Promise<StartResult> {
   sitOutRespected = false;
   handStartStackBB = table.heroStackBB;
   handBlindPostedBB = 0;
+  handHistory.reset();
   // Zero, not one, when the blinds have not been read.
   //
   // `stakeTable` falls back to `chipsPerBB = 1` so the arithmetic has something
@@ -718,10 +724,19 @@ export async function start(): Promise<StartResult> {
     // fleet baseline exactly the way opponent-reads sessions once did. Off is
     // hashed as "off" rather than as a level, so every default install shares
     // one hash whatever number is sitting behind the disabled switch.
+    //
+    // The style tuning is in it for the same reason. It was not, and on the
+    // 2026-09-01 round a user's custom "conservative" style (openShift 1,
+    // valueGate 0.68) shared the default hash for 604 hands — a tighter bot
+    // that would have pooled straight into the baseline. The four tuning
+    // numbers are the strategy; the style's name is not, so only they are
+    // hashed and a renamed preset with the same numbers still pools.
     strategyHash: createHash('sha256')
       .update(`${app.getVersion()}
 ${chartFingerprint()}
-bluff:${settings.autopilot.bluff.enabled ? settings.autopilot.bluff.level : 'off'}`)
+bluff:${settings.autopilot.bluff.enabled ? settings.autopilot.bluff.level : 'off'}
+tuning:${JSON.stringify(tuningFor(settings))}
+reads:${settings.useOpponentReads ? 'on' : 'off'}`)
       .digest('hex')
       .slice(0, 16),
     limits: {
@@ -795,6 +810,10 @@ async function tick(): Promise<void> {
     // without the interpretation: `observe` keeps what this app currently knows
     // how to use, `frame` keeps what was on screen.
     recorder.frame(table);
+    for (const ev of handHistory.feed({ ...table, smallBlind: 0.5, bigBlind: 1 })) {
+      const { kind, ...data } = ev;
+      recorder.write(kind, data);
+    }
 
     // Before the stack, so this pass's pot can vouch for this pass's stack: a
     // genuine all-in shows the money in the pot on the same read that shows it
@@ -1123,9 +1142,12 @@ async function tick(): Promise<void> {
     // a new hand appearing (the award, if any, has been paid by then) or the
     // grace expiring with the table still empty.
     if (settlePendingAt > 0 && (table.turn !== 'no-hand' || Date.now() - settlePendingAt >= SETTLE_GRACE_MS)) {
-      // When it is the new hand that fired this, hero's blind for it is already
-      // out of the stack and has to be handed back before the old hand is
-      // banked. On the grace path the table is still empty and this is zero.
+      // Hero's blind for the next hand is usually already out of the stack by
+      // now — the client posts it during the gap, before the cards — and has
+      // to be handed back before the old hand is banked. That is true on the
+      // grace path as much as on the deal: the 1.7.0 frames put the post two
+      // to four seconds after the sweep and the deal five to ten, so the grace
+      // fires with the blind gone and the table still reading `no-hand`.
       settleHand(cfg, blindCarryFrom(table));
       settlePendingAt = 0;
       // Settle first, clear after. The initiative flag used to be cleared
@@ -2529,14 +2551,21 @@ function trustStack(
 }
 
 /**
- * What hero has already posted into the next hand, when a new hand is what
- * triggered the settle. See `blindCarryBB` for why it has to come back.
+ * What hero has already posted into the next hand at the moment the last one
+ * settles — on either trigger. The blinds go out during the `no-hand` gap,
+ * seconds before the cards, so the grace path sees them just as often as the
+ * deal path does; gating this on `table.turn` is what left the 08-21 fix inert
+ * in the field. See `blindCarryBB` for the measurement.
  */
+// Everybody's hand history, rebuilt from the reads. Fed every pass, written as
+// 'hand-start' / 'act' / 'cards' / 'hand-end' events beside the hero's own.
+const handHistory = new HandHistoryBuilder();
+
 function blindCarryFrom(table: DomTable | null): number {
   if (!table || table.heroIndex < 0) return 0;
   const hero = table.seats[table.heroIndex];
   if (!hero) return 0;
-  return blindCarryBB(table.turn !== 'no-hand' && hero.dealtIn, hero.betBB, hero.betSource !== null);
+  return blindCarryBB(hero.dealtIn, hero.betBB, hero.betSource !== null);
 }
 
 /**

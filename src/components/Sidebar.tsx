@@ -11,6 +11,7 @@ import {
   Sparkles,
   Terminal,
   Users,
+  FlaskConical,
 } from 'lucide-react';
 import { cls } from '../utils/format';
 
@@ -24,7 +25,8 @@ export type RouteId =
   | 'history'
   | 'console'
   | 'settings'
-  | 'about';
+  | 'about'
+  | 'lab';
 
 const NAV: Array<{ id: RouteId; label: string; icon: typeof Spade }> = [
   { id: 'table', label: 'Table', icon: Spade },
@@ -33,6 +35,7 @@ const NAV: Array<{ id: RouteId; label: string; icon: typeof Spade }> = [
   { id: 'cards', label: 'Cards', icon: Sparkles },
   { id: 'players', label: 'Players', icon: Users },
   { id: 'strategy', label: 'Strategy', icon: BookOpen },
+  { id: 'lab', label: 'Lab', icon: FlaskConical },
   { id: 'history', label: 'History', icon: HistoryIcon },
   { id: 'console', label: 'Console', icon: Terminal },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },

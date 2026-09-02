@@ -256,7 +256,13 @@ export function chartFingerprint(): string {
   RFI_NOTATION.forEach((r, i) => {
     shipped[`rfi:${i}`] = r;
   });
-  const parts: string[] = [`pack:${packVersion}`];
+  // The charts in force, and only those. The pack's version string used to be
+  // hashed in as well, which split every session into "pack" and "no pack"
+  // cohorts even when the pack was byte-for-byte the shipped charts — which it
+  // is, since the 2026-08-17 sync. Two sessions playing the same ranges get
+  // the same fingerprint; `session-start.strategyPack` still says whether a
+  // pack was in force.
+  const parts: string[] = [];
   for (const key of Object.keys(shipped).sort()) parts.push(`${key}=${notation(key, shipped[key])}`);
   return parts.join('\n');
 }

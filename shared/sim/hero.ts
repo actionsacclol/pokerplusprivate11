@@ -1,0 +1,174 @@
+// The hero seat: the shipping engine, fed exactly what the live app feeds it.
+//
+// `buildSpot` in electron/system/autopilot.ts derives a Spot from the table
+// read; this derives the same Spot from the simulated hand, field for field —
+// the aggressor's position, the barrel count, whether the villain called a
+// 3-bet, the voluntary commitment. Anything that drifts between the two makes
+// the simulator test a different bot than the one that plays, so the mapping
+// is kept literal rather than clever, and the recorder-side conventions
+// (`committedBB` excludes the blind, `facingPreflopRaise` is a 1.05bb bar
+// everywhere but the big blind) are reproduced on purpose.
+
+import type { BluffSettings } from '../poker/bluff';
+import type { Position } from '../poker/charts';
+import { decide, streetOf, type Decision, type RiskStyle, type Spot, type StrategyTuning, type Street } from '../poker/decision';
+import { hashSeed } from './rng';
+import { toCallOf, type Actor, type Hand, type SimAction } from './table';
+
+export interface HeroConfig {
+  label?: string;
+  style: RiskStyle;
+  tuning?: StrategyTuning;
+  bluff?: BluffSettings;
+  /** Equity samples per decision. The app runs 15,000; 3,000 is within a point and five times faster. */
+  simIterations?: number;
+}
+
+/** One hero decision, with what the engine saw and said. */
+export interface HeroDecisionLog {
+  hand: number;
+  street: Street;
+  action: Decision['action'];
+  sizeBB: number;
+  potBB: number;
+  toCallBB: number;
+  stackBB: number;
+  equity: number;
+  villains: number;
+  position: Position;
+  heroWasAggressor: boolean;
+  facingPreflopRaise: boolean;
+  facingThreeBet: boolean;
+  committedBB: number;
+  model: Decision['model'];
+  reason: string;
+}
+
+export interface HeroActor {
+  actor: Actor;
+  /** Call before each hand: resets the per-hand trail and seeds the decisions. */
+  begin(handNo: number): void;
+  /** The decisions made in the current hand. */
+  trail: HeroDecisionLog[];
+}
+
+const EPS = 1e-9;
+
+function toSimAction(d: Decision, toCall: number): SimAction {
+  switch (d.action) {
+    case 'FOLD':
+      return { kind: toCall > EPS ? 'FOLD' : 'CHECK' };
+    case 'CHECK':
+      return { kind: toCall > EPS ? 'FOLD' : 'CHECK' };
+    case 'CALL':
+      return { kind: 'CALL' };
+    case 'BET':
+      return { kind: 'BET', to: d.sizeBB };
+    case 'RAISE':
+      // The engine's raise size is the street total ("raise to").
+      return { kind: 'RAISE', to: d.sizeBB };
+    case 'ALL-IN':
+      return { kind: 'ALL-IN' };
+    default:
+      return { kind: toCall > EPS ? 'FOLD' : 'CHECK' };
+  }
+}
+
+/** Build the engine's Spot for `seat` from the hand, the way the app builds it from a read. */
+export function spotFor(hand: Hand, seatIdx: number, cfg: HeroConfig, seed: number): Spot {
+  const me = hand.seats[seatIdx];
+  const street = streetOf(hand.board);
+  const toCall = toCallOf(hand, seatIdx);
+  const villains = hand.seats.filter((s) => s.idx !== seatIdx && !s.folded);
+  const villainStacks = villains.map((v) => v.stack).filter((v) => v > 0);
+  const effectiveStackBB = villainStacks.length ? Math.min(me.stack, Math.max(...villainStacks)) : me.stack;
+
+  const heroLog = hand.log.filter((l) => l.seat === seatIdx);
+  const heroPreflopRaises = heroLog.filter((l) => l.street === 'preflop' && (l.kind === 'RAISE' || l.kind === 'BET'));
+  const heroRaisedPreflop = heroPreflopRaises.length > 0;
+  const heroThreeBetPreflop = heroPreflopRaises.some((l) => l.currentBetBefore > 1 + EPS);
+  let heroBetStreet: Street | null = null;
+  for (const l of heroLog) if (l.street !== 'preflop' && (l.kind === 'BET' || l.kind === 'RAISE')) heroBetStreet = l.street;
+  const villainBetStreets = new Set<Street>();
+  for (const l of heroLog) if (l.street !== 'preflop' && l.toCall > EPS) villainBetStreets.add(l.street);
+  if (street !== 'preflop' && toCall > EPS) villainBetStreets.add(street);
+
+  const byBet = [...villains].sort((a, b) => b.street - a.street);
+  const aggressor = toCall > EPS && byBet[0] && byBet[0].street > EPS ? byBet[0] : null;
+  const focus = aggressor ?? (villains.length === 1 ? villains[0] : null);
+  const villainPosition = focus?.position ?? null;
+
+  const heroBet = me.street;
+  const heroCommitted = street === 'preflop' ? heroBet > 1.05 : heroBet > EPS;
+  const raisedOnHero = heroCommitted && toCall > EPS;
+  const preflopAggressorIsVillain = hand.preflopAggressor !== null && hand.preflopAggressor !== seatIdx;
+
+  return {
+    hero: me.hole,
+    board: hand.board,
+    potBB: hand.pot,
+    toCallBB: toCall,
+    heroStackBB: me.stack,
+    effectiveStackBB,
+    position: me.position,
+    seats: hand.dealtIn,
+    villains: Math.max(1, villains.length),
+    villainPosition,
+    villainWasAggressor: street === 'preflop' ? toCall > EPS : preflopAggressorIsVillain,
+    villainCalledPreflop: street !== 'preflop' && (toCall <= EPS || heroRaisedPreflop),
+    villainAggression: toCall > EPS ? (raisedOnHero ? 2 : 1) : 0,
+    villainBarrels: villainBetStreets.size,
+    villainObserved: null,
+    villainCalledThreeBet: street !== 'preflop' && heroThreeBetPreflop && heroRaisedPreflop,
+    facingPreflopRaise: street === 'preflop' && (me.position === 'BB' ? toCall > 0.01 : toCall > 1.05),
+    facingThreeBet: street === 'preflop' && raisedOnHero,
+    heroWasAggressor: heroRaisedPreflop,
+    heroBetPriorStreet: street === 'turn' ? heroBetStreet === 'flop' : street === 'river' ? heroBetStreet === 'turn' : false,
+    committedBB: Math.max(0, me.total - me.blind),
+    style: cfg.style,
+    tuning: cfg.tuning,
+    bluff: cfg.bluff,
+    readConfidence: 1,
+    simIterations: cfg.simIterations ?? 3000,
+    seed,
+  };
+}
+
+export function makeHeroActor(cfg: HeroConfig, runSeed: number): HeroActor {
+  let handNo = 0;
+  let decisionNo = 0;
+  const trail: HeroDecisionLog[] = [];
+  const actor: Actor = (hand, seatIdx) => {
+    const seed = hashSeed(runSeed, handNo, decisionNo++, 0x5e0);
+    const spot = spotFor(hand, seatIdx, cfg, seed);
+    const d = decide(spot);
+    trail.push({
+      hand: handNo,
+      street: spot.board.length ? streetOf(spot.board) : 'preflop',
+      action: d.action,
+      sizeBB: d.sizeBB,
+      potBB: spot.potBB,
+      toCallBB: spot.toCallBB,
+      stackBB: spot.heroStackBB,
+      equity: d.equity,
+      villains: spot.villains,
+      position: spot.position,
+      heroWasAggressor: spot.heroWasAggressor === true,
+      facingPreflopRaise: spot.facingPreflopRaise,
+      facingThreeBet: spot.facingThreeBet,
+      committedBB: spot.committedBB ?? 0,
+      model: d.model,
+      reason: d.reasons[0] ?? '',
+    });
+    return toSimAction(d, spot.toCallBB);
+  };
+  return {
+    actor,
+    trail,
+    begin(n: number): void {
+      handNo = n;
+      decisionNo = 0;
+      trail.length = 0;
+    },
+  };
+}
