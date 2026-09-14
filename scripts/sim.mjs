@@ -41,16 +41,27 @@ const seed = num('seed', 1);
 const iters = num('iters', 3000);
 const buyIn = num('buyin', 100);
 const stacks = String(flag('stacks', 'pool'));
-const hero = heroConfig(String(flag('style', 'balanced')), flag('bluff', null), 'A');
+const hero = heroConfig(String(flag('style', 'balanced')), flag('bluff', null), flag('iso', null), 'A');
 const vsStyle = flag('vs-style', null);
 const vsBluff = flag('vs-bluff', null);
-const heroB = vsStyle !== null || vsBluff !== null ? heroConfig(String(vsStyle ?? flag('style', 'balanced')), vsBluff, 'B') : undefined;
+const vsIso = flag('vs-iso', null);
+const heroB =
+  vsStyle !== null || vsBluff !== null || vsIso !== null
+    ? heroConfig(String(vsStyle ?? flag('style', 'balanced')), vsBluff ?? flag('bluff', null), vsIso ?? flag('iso', null), 'B')
+    : undefined;
 
-function heroConfig(style, bluff, label) {
+function heroConfig(style, bluff, iso, label) {
   const cfg = { label, style, simIterations: iters };
   if (bluff !== null && bluff !== undefined && bluff !== true) {
     const level = Number(bluff);
     cfg.bluff = { enabled: level > 0, level: Math.max(1, Math.min(10, level || 1)) };
+  }
+  // The isolation base: what a raise over limpers is raised to before adding
+  // one per limper. Defaults to the style's own value, so omitting the flag
+  // reproduces the shipping strategy exactly.
+  if (iso !== null && iso !== undefined && iso !== true) {
+    cfg.tuning = { ...sim.tuningForStyle(style), isoBase: Number(iso) };
+    cfg.label = `${label} iso ${Number(iso)}`;
   }
   return cfg;
 }

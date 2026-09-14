@@ -16,6 +16,7 @@ import type { Card } from '../poker/cards';
 import type { Position } from '../poker/charts';
 import { seatOrder } from '../poker/charts';
 import { evaluate } from '../poker/evaluator';
+import { MEASURED_RAKE, rakeOf, type RakeRule } from '../poker/rake';
 import type { Street } from '../poker/decision';
 
 export type SimActionKind = 'FOLD' | 'CHECK' | 'CALL' | 'BET' | 'RAISE' | 'ALL-IN';
@@ -89,6 +90,8 @@ export interface HandOutcome {
   winners: number[];
   streetReached: Street;
   log: ActionLog[];
+  /** What the house took. Zero when no flop was dealt. */
+  rakeBB: number;
   /** The final pot — the most any hand could have cost. */
   potMax: number;
   /** Per seat: everything committed, blinds included. */
@@ -258,7 +261,7 @@ function newStreet(hand: Hand, street: Street): void {
 }
 
 /** Side pots by contribution level, paid to the best eligible hand at each level. */
-function settle(hand: Hand): { results: number[]; winners: number[]; showdown: boolean } {
+function settle(hand: Hand, rake: RakeRule): { results: number[]; winners: number[]; showdown: boolean; rakeBB: number } {
   const n = hand.seats.length;
   const won = new Array<number>(n).fill(0);
   const live = liveSeats(hand);
@@ -270,6 +273,10 @@ function settle(hand: Hand): { results: number[]; winners: number[]; showdown: b
   const levels = [...new Set(hand.seats.map((s) => s.total).filter((t) => t > EPS))].sort((a, b) => a - b);
   let prev = 0;
   const winnersAll = new Set<number>();
+  // The part of the pot that two or more players actually put in. An uncalled
+  // bet handed back to its owner is not raked in any cardroom, and counting it
+  // would tax hero for betting at a table that folded.
+  let contestedPot = 0;
   for (const level of levels) {
     let portion = 0;
     for (const s of hand.seats) portion += Math.max(0, Math.min(s.total, level) - prev);
@@ -278,6 +285,7 @@ function settle(hand: Hand): { results: number[]; winners: number[]; showdown: b
     // back; it is paid, but nobody "won" it.
     const contested = hand.seats.filter((s) => s.total > prev + EPS).length >= 2;
     if (portion > EPS && eligible.length) {
+      if (contested) contestedPot += portion;
       let best = -Infinity;
       for (const s of eligible) best = Math.max(best, showdown ? scores[s.idx] : 0);
       const winners = showdown ? eligible.filter((s) => scores[s.idx] === best) : eligible;
@@ -288,8 +296,22 @@ function settle(hand: Hand): { results: number[]; winners: number[]; showdown: b
     }
     prev = level;
   }
+  // The house takes its cut before anyone is paid.
+  //
+  // Taken proportionally from what each winner collected, which is what
+  // actually happens: the drop comes out of the pot, so a player who folded
+  // loses their blind either way and a player who wins collects less. It also
+  // makes the simulator's arithmetic match the estimator used on real exports
+  // — the sum of every seat's result is exactly minus the rake, which is the
+  // property `rake-is-the-entire-deficit` relies on.
+  const sawFlop = hand.board.length >= 3;
+  const grossWon = won.reduce((a, b) => a + b, 0);
+  const rakeBB = rakeOf(Math.min(contestedPot, grossWon), sawFlop, rake);
+  if (rakeBB > EPS && grossWon > EPS) {
+    for (let i = 0; i < n; i++) if (won[i] > 0) won[i] -= rakeBB * (won[i] / grossWon);
+  }
   const results = hand.seats.map((s) => won[s.idx] - s.total);
-  return { results, winners: [...winnersAll].sort((a, b) => a - b), showdown };
+  return { results, winners: [...winnersAll].sort((a, b) => a - b), showdown, rakeBB };
 }
 
 export interface PlayHandOptions {
@@ -300,6 +322,13 @@ export interface PlayHandOptions {
   deck: Card[];
   actors: Actor[];
   heroSeat?: number;
+  /**
+   * The house's cut. Defaults to the structure measured on the fleet's own
+   * hands; pass `NO_RAKE` to reproduce the pre-2026-09-13 simulator, which
+   * awarded the whole pot and therefore could not evaluate any rake-aware
+   * change.
+   */
+  rake?: RakeRule;
 }
 
 /** Deal and play one hand to completion. */
@@ -371,11 +400,12 @@ export function playHand(opts: PlayHandOptions): HandOutcome {
     if (actingSeats(hand).length >= 2) alive = bettingRound(hand, opts.actors, (opts.button + 1) % n);
   }
   // If the hand ended by folds before all cards were dealt, the board stays as dealt.
-  const { results, winners, showdown } = settle(hand);
+  const { results, winners, showdown, rakeBB } = settle(hand, opts.rake ?? MEASURED_RAKE);
   return {
     results,
     showdown,
     winners,
+    rakeBB,
     streetReached,
     log: hand.log,
     potMax: hand.pot,

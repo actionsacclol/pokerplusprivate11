@@ -210,8 +210,22 @@ export interface DomTable {
   heroFolded: boolean;
   smallBlind: number;
   bigBlind: number;
+  /**
+   * Per-player ante in big blinds, 0 when the table spreads none.
+   *
+   * Carried because the engine infers preflop limpers from how far the pot
+   * exceeds the dead money. Every caller assumed that was a small blind plus a
+   * big blind, so an ante read as a limper who was not there.
+   */
+  anteBB: number;
   /** Table currency per big blind; every *BB field above is already divided. */
   chipsPerBB: number;
+  /**
+   * The blinds did not read on this pass and `chipsPerBB` is the last stake
+   * that read at this table. Money on such a pass is in a believable unit but
+   * an unverified one, so a run that sees it for long should say so.
+   */
+  blindsCarried?: boolean;
   turn: TurnState;
   buttons: string[];
   /**
@@ -769,6 +783,12 @@ export interface StrategyProfile {
   betMargin: number;
   /** How hard a villain's range narrows when they bet. Lower = trust bets less. */
   villainTightness: number;
+  /**
+   * What an isolation raise over limpers is raised to, in big blinds, before
+   * adding one per limper. Optional so every profile saved before 2026-09-13
+   * keeps playing exactly as it did; absent means the historical 2.5.
+   */
+  isoBase?: number;
 }
 
 /**
@@ -791,6 +811,7 @@ export const PROFILE_LIMITS = {
   valueGate: { min: 0.45, max: 0.85, step: 0.01 },
   betMargin: { min: 0, max: 0.15, step: 0.005 },
   villainTightness: { min: 0.5, max: 1, step: 0.05 },
+  isoBase: { min: 2.5, max: 7, step: 0.5 },
 } as const;
 
 // ── Licensing ─────────────────────────────────────────────────────────────

@@ -3,8 +3,10 @@
 // Electron, DOM or filesystem — so it bundles for the CLI, the tests and a
 // renderer worker alike.
 
+export { tuningForStyle, DEFAULT_ISO_BASE } from '../poker/decision';
 export * from './rng';
 export * from './population';
+export * from '../poker/rake';
 export * from './table';
 export * from './hero';
 export * from './villain';

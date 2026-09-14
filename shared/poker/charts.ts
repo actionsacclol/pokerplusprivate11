@@ -244,6 +244,12 @@ export function chartFingerprint(): string {
     'vsr:OOP:3b-value': THREE_BET_VALUE_OOP,
     'vsr:OOP:3b-bluff': THREE_BET_BLUFF_OOP,
     'vsr:OOP:call': CALL_OOP,
+    // Served by the pack and consulted below, so they belong in the
+    // fingerprint: without them a pack could change the out-of-position
+    // flatting ranges — the cold-call spots that cost this project more than
+    // any other — and every session would go on reporting the same hash.
+    'vsr:OOP+1:call': CALL_IP_ONE_BEHIND,
+    'vsr:OOP+2:call': CALL_IP_MANY_BEHIND,
     'vsr:BB:3b-value': THREE_BET_VALUE_BB,
     'vsr:BB:3b-bluff': THREE_BET_BLUFF_BB,
     'vsr:BB:call': CALL_BB,
@@ -262,9 +268,34 @@ export function chartFingerprint(): string {
   // is, since the 2026-08-17 sync. Two sessions playing the same ranges get
   // the same fingerprint; `session-start.strategyPack` still says whether a
   // pack was in force.
+  //
+  // Fractional weights are rounded before they are hashed, and that rounding is
+  // load-bearing rather than tidiness. Every served pack is watermarked per
+  // licence: `scout-strategy.ts` nudges each ":0.4" frequency by a deterministic
+  // ±0.002 derived from the licence id, so a leaked pack identifies the key that
+  // fetched it. Hashing the notation verbatim folds that watermark into
+  // `strategyHash` — and the moment the pack is actually served, every user
+  // would report a hash nobody else shares and the fleet's cohort key would
+  // degenerate to one cohort per user, silently, with no error anywhere.
+  //
+  // Two decimal places is far coarser than the ±0.002 watermark and far finer
+  // than any strategically meaningful change: 0.40 stays 0.40 for every licence,
+  // while a real move to 0.45 still changes the hash.
   const parts: string[] = [];
-  for (const key of Object.keys(shipped).sort()) parts.push(`${key}=${notation(key, shipped[key])}`);
+  for (const key of Object.keys(shipped).sort()) parts.push(`${key}=${deWatermark(notation(key, shipped[key]))}`);
   return parts.join('\n');
+}
+
+/**
+ * A range notation with its fractional weights rounded to two decimals, so the
+ * per-licence watermark cannot reach anything that compares two strategies.
+ *
+ * Only the weights are touched; the hands themselves are left exactly as
+ * written, because a pack that changes which hands are in a range is a
+ * different strategy and must fingerprint as one.
+ */
+function deWatermark(notation: string): string {
+  return notation.replace(/:(\d*\.\d+)/g, (_, frac: string) => `:${Number.parseFloat(frac).toFixed(2)}`);
 }
 
 /** The open-raising range for a seat that is first in. */

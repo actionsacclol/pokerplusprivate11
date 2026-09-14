@@ -14,6 +14,7 @@ import type { Street } from '../poker/decision';
 import { makeHeroActor, type HeroConfig, type HeroDecisionLog } from './hero';
 import { poolSize, samplePopulation, sampleSeats, sampleStackBB, type VillainProfile } from './population';
 import { hashSeed, makeRng, shuffle } from './rng';
+import { MEASURED_RAKE, type RakeRule } from '../poker/rake';
 import { playHand, type Actor, type ActionLog } from './table';
 import { DEFAULT_CALIBRATION, makeVillainActor, type VillainCalibration } from './villain';
 
@@ -25,6 +26,14 @@ export interface SimConfig {
   hero: HeroConfig;
   /** When set, every deal is played twice — once by each — and the paired difference is reported. */
   heroB?: HeroConfig;
+  /**
+   * The house's cut at the simulated table. Defaults to the measured
+   * structure; pass `NO_RAKE` to reproduce the pre-2026-09-13 simulator.
+   *
+   * `simulate` copies this onto both heroes, so the strategy under test always
+   * prices against the same house the table charges.
+   */
+  rake?: RakeRule;
   /** Hero's stack at the start of every hand (auto top-up), in big blinds. */
   buyInBB: number;
   /** Villain stacks: sampled from the pool's depth distribution, or matched to the hero's buy-in. */
@@ -250,6 +259,7 @@ function playOne(cfg: SimConfig, i: number, deal: DealSetup, hero: ReturnType<ty
     deck: [...deal.deck],
     actors,
     heroSeat: 0,
+    rake: cfg.rake,
   });
   let villainVpip = 0;
   let villainPfr = 0;
@@ -309,10 +319,19 @@ export class Simulation {
     this.seatRng = makeRng(hashSeed(cfg.seed, 0, 5));
     // Eight villains are kept seated; a hand deals the first n−1 of them.
     this.table = samplePopulation(cfg.stake, 8, this.tableRng);
-    this.heroA = makeHeroActor(cfg.hero, hashSeed(cfg.seed, 11));
+    // By default both heroes price against whatever the table charges, so a
+    // comparison is never a rake-aware strategy measured at a rake-free table
+    // or the reverse.
+    //
+    // A hero config MAY override it, and that is not a footgun but the point:
+    // "does pricing for the rake actually help, at a table that charges it"
+    // is a real question, and answering it needs one hero that knows about the
+    // house and one that does not, both sat at the same raked table.
+    const rake = cfg.rake ?? MEASURED_RAKE;
+    this.heroA = makeHeroActor({ rake, ...cfg.hero }, hashSeed(cfg.seed, 11));
     // The B hero gets the same engine seeds: equity sampling noise must not be
     // the thing that separates two strategies on a duplicate deal.
-    this.heroB = cfg.heroB ? makeHeroActor(cfg.heroB, hashSeed(cfg.seed, 11)) : null;
+    this.heroB = cfg.heroB ? makeHeroActor({ rake, ...cfg.heroB }, hashSeed(cfg.seed, 11)) : null;
   }
 
   get done(): number {

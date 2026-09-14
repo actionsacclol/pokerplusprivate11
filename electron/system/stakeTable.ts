@@ -25,7 +25,8 @@ import { assignPositions, type Position } from '@shared/poker/charts';
 import { actionSource, idleSource, type ActionOutcome, type ActionPlan, type IdleOutcome } from '@shared/stake/actions';
 import type { ActionHumanize } from '@shared/poker/humanize';
 import { FOLD_RE, TABLE_URL_SIGNATURE } from '@shared/stake/labels';
-import { readBlinds, readPot, readPrice } from '@shared/stake/price';
+import { markFoldedByMissingCards } from '@shared/stake/liveness';
+import { readBlinds, readPot, readPrice, resolveStake, type RememberedStake } from '@shared/stake/price';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
 import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
 import * as book from './cardBook';
@@ -112,6 +113,13 @@ let frame: EvalTarget | null = null;
 let readsWithoutBet = 0;
 let betMissReported = false;
 const BET_MISS_AFTER = 400;
+
+/**
+ * The last stake that actually read, and at which table. A pass that cannot
+ * read the blinds converts at this rather than at `chipsPerBB = 1` — see
+ * `resolveStake` for the session that made the case.
+ */
+let lastStake: RememberedStake | null = null;
 
 export type ConnectionState = Pick<BrowserStatus, 'connected' | 'frameFound' | 'pageUrl' | 'frameUrl' | 'message'>;
 
@@ -504,7 +512,13 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // Believed only as a pair, and only when the pair looks like a stake — the
   // page-side scan can return a confident number off the wrong element, and
   // `bigBlind = 1` against a real 0.02 table is how ten sessions ended.
-  const stake = readBlinds(raw.smallBlind ?? null, raw.bigBlind ?? null);
+  const stakeNow = readBlinds(raw.smallBlind ?? null, raw.bigBlind ?? null);
+  // A pass that cannot read the blinds is not a pass at a different stake. The
+  // chips are still printed; only the unit is missing — so at the same table
+  // the last stake that did read stays in force, and the pass says so.
+  const resolved = resolveStake(stakeNow, lastStake, raw.tableId ?? null);
+  if (stakeNow) lastStake = { ...stakeNow, tableId: raw.tableId ?? null };
+  const stake = resolved.stake;
   const bigBlind = stake ? stake.bigBlind : 0;
   const smallBlind = stake ? stake.smallBlind : 0;
   // Everything the client prints is in table currency. The engine works in big
@@ -513,6 +527,8 @@ export async function read(heroUsername: string): Promise<DomTable> {
   const chipsPerBB = bigBlind > 0 ? bigBlind : 1;
   if (bigBlind <= 0) {
     warnings.push('Could not read the blinds — amounts are being treated as big blinds.');
+  } else if (resolved.carried) {
+    warnings.push(`Could not read the blinds this pass — converting at the last stake read here (${smallBlind}/${bigBlind}).`);
   }
 
   const ring = ringOrder(raw.seats);
@@ -677,6 +693,11 @@ export async function read(heroUsername: string): Promise<DomTable> {
       faceDown: s.faceDown,
     });
   }
+  // A dealt-in villain with no cards at all while hero holds two has folded,
+  // whatever the badge says now. The badge clears a few seconds after the
+  // action and a posted blind keeps the seat dealt in, so without this both
+  // blinds came back as live opponents in every preflop re-raise pot.
+  markFoldedByMissingCards(seats);
 
   const heroSeat = raw.heroIndex >= 0 ? seats[raw.heroIndex] : null;
   const rawHero = raw.heroIndex >= 0 ? raw.seats[raw.heroIndex] : null;
@@ -807,7 +828,10 @@ export async function read(heroUsername: string): Promise<DomTable> {
     heroFolded: !!heroSeat?.folded,
     smallBlind,
     bigBlind,
+    // In big blinds, like everything else the engine is handed.
+    anteBB: bigBlind > 0 && raw.ante !== null && raw.ante > 0 ? raw.ante / bigBlind : 0,
     chipsPerBB,
+    blindsCarried: resolved.carried,
     turn,
     buttons,
     presets,

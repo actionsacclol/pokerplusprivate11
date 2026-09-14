@@ -57,7 +57,10 @@ export type RecordKind =
   | 'hand-start'
   | 'act'
   | 'cards'
-  | 'hand-end';
+  | 'hand-end'
+  // The session limits changed mid-run and settled: what is enforced from
+  // here on. session-start carries the limits the run began with.
+  | 'limits';
 
 export interface RecordEntry {
   /** Epoch milliseconds. */

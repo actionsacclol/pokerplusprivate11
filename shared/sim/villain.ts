@@ -23,6 +23,30 @@ import { toCallOf, type Actor, type Hand, type Seat, type SimAction } from './ta
 
 const EPS = 1e-9;
 
+/**
+ * How often a limper calls an isolation raise, as a function of what the raise
+ * is to, in big blinds.
+ *
+ * A logistic fitted through two measured points from the fleet's own villain
+ * hands: 81% calling a 3.5bb isolation, 44% calling a 6.5bb one. Those are the
+ * conservative readings — see the note at the call site for why the wider
+ * measured gradient was not used.
+ *
+ *     logit(call) = ISO_A - ISO_B * raiseToBB
+ *
+ * Exported so a test can assert the curve still passes through its anchors: if
+ * someone flattens it, every isolation-sizing conclusion drawn from the
+ * simulator silently becomes meaningless again, which is the state this
+ * replaced.
+ */
+export const ISO_A = 3.4206;
+export const ISO_B = 0.5633;
+
+export function limperCallProbability(raiseToBB: number): number {
+  if (!(raiseToBB > 0)) return 0.95;
+  return 1 / (1 + Math.exp(-(ISO_A - ISO_B * raiseToBB)));
+}
+
 /** Where a hand class sits in the preflop ranking: 0 is aces, 1 is 32 offsuit. */
 const RANK_FRACTION = new Map<string, number>();
 SKLANSKY_KARLSON.forEach((cls, i) => RANK_FRACTION.set(cls, i / (SKLANSKY_KARLSON.length - 1)));
@@ -167,13 +191,29 @@ function preflop(hand: Hand, me: Seat, base: VillainProfile, cal: VillainCalibra
       const to = openTo * 3 + callers * openTo;
       return { kind: 'RAISE', to: Math.round(to * 2) / 2 };
     }
-    // A limper facing the isolation raise nearly always comes along — the
-    // money is in and the price looks fine. Everyone else calls with what
-    // they would have played, and more readily the more callers there are:
-    // measured, a late-position open takes the blinds uncontested only 17%
-    // of the time, and a raise the bot called saw the flop against 2.9.
+    // A limper facing the isolation raise, priced.
+    //
+    // This used to be `rng() < 0.85` — a flat 85% call whatever the raise was,
+    // with the `sizeFactor` computed directly above it applied to everyone
+    // *except* the limpers. Forcing hero to iso at 3.8, 6.7 and 9.2bb produced
+    // a limper fold rate of 21% / 21% / 21%, which made the simulator
+    // structurally incapable of evaluating any change to isolation sizing —
+    // and isolation sizing is the single biggest strategy candidate the
+    // 2026-09-13 swarm produced. A model with no price term cannot be evidence
+    // about price.
+    //
+    // The curve is a logistic in the raise-to size, anchored on the fleet's own
+    // measured fold rates. The conservative pair is used deliberately: the
+    // wider gradient (19% folding at <=3.5bb against 69% above 5.5bb, n=886)
+    // pools bet sizes across spots, while adversarial review put the operative
+    // 3.5-to-6.5bb comparison at 19% against 56% on n=25. Anchoring on the
+    // smaller effect makes any isolation gain the simulator reports a floor
+    // rather than a hopeful number.
     const limped = me.street > EPS && me.street > me.blind + EPS;
-    if (limped) return rng() < 0.85 ? { kind: 'CALL' } : { kind: 'FOLD' };
+    if (limped) {
+      const callP = Math.max(0.02, Math.min(0.95, limperCallProbability(openTo) * cal.callScale));
+      return rng() < callP ? { kind: 'CALL' } : { kind: 'FOLD' };
+    }
     const crowd = 1 + 0.15 * callers;
     const callShare = Math.min(0.6, p.vpip * 1.3 * sizeFactor * crowd * cal.callScale);
     if (r < callShare) return { kind: 'CALL' };

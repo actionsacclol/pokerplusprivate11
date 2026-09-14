@@ -12,3 +12,22 @@ legacy-python/screenshots/
 Thumbs.db
 *.log
 tests/.build/
+
+# Research DATA, as opposed to research write-ups.
+#
+# The swarm folders accumulate corpora built from real exports: your users'
+# account names, and several thousand third-party players' table names and
+# hand histories. That is other people's personal data and it does not belong
+# in a source repository, public or private — quite apart from the ~50MB it
+# adds to every clone. The dossiers and synthesis markdown beside them are the
+# output worth keeping, so those stay.
+#
+# Anything sent in by a user, wherever it is copied to:
+**/krypt-poker-*.json
+# The corpora and caches the analysis scripts build from them:
+research/**/*.json
+research/**/*.jsonl
+research/**/*.out
+research/**/sim-out*/
+research/**/anteup/
+research/**/critique/

@@ -87,6 +87,8 @@ export interface RawTable {
   pots: number[];
   smallBlind: number | null;
   bigBlind: number | null;
+  /** Per-player ante, in table currency, when the stake prints a third number. */
+  ante: number | null;
   /** The action buttons, present only when it is hero's turn. */
   buttons: RawButton[];
   /** Sizing presets — "3BB", "75%", "Pot", "Max". A raise is size then confirm. */
@@ -604,6 +606,7 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
     const pots: number[] = [];
     let small: number | null = null;
     let big: number | null = null;
+    let ante: number | null = null;
 
     const titles = Array.prototype.slice.call(document.querySelectorAll('.title')) as Element[];
     for (let i = 0; i < titles.length; i++) {
@@ -629,7 +632,16 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
     // fall back to the FIRST value that could be a real stake — small blind
     // above zero, big blind above it, and the ratio between them one a poker
     // room actually spreads.
-    const BLINDS_RE = /^([0-9]+(?:\.[0-9]+)?)\s*\/\s*([0-9]+(?:\.[0-9]+)?)$/;
+    // A third number is the ante — "25/50/5" — and still a stake; the first
+    // two are the blinds. Without this the text stops matching the moment an
+    // ante table prints it, and every pass after the first reads no blinds.
+    //
+    // The ante is CAPTURED, not merely tolerated. Downstream, preflop limpers
+    // are inferred from how far the pot exceeds the dead money, and every
+    // caller assumed the dead money was a small blind plus a big blind. On an
+    // ante table that arithmetic invents a limper who does not exist, on every
+    // hand — so the third number has to travel with the other two.
+    const BLINDS_RE = /^([0-9]+(?:\.[0-9]+)?)\s*\/\s*([0-9]+(?:\.[0-9]+)?)(?:\s*\/\s*([0-9]+(?:\.[0-9]+)?))?$/;
     const readBlinds = (el: Element | null): boolean => {
       const m = el ? BLINDS_RE.exec(txt(el)) : null;
       if (!m) return false;
@@ -640,6 +652,10 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       if (bb / sb < 1.5 || bb / sb > 3) return false;
       small = sb;
       big = bb;
+      // An ante larger than the big blind is not an ante; a big-blind ante is
+      // exactly one big blind and is the largest shape anybody spreads.
+      const an = m[3] === undefined ? null : parseFloat(m[3]);
+      ante = an !== null && isFinite(an) && an > 0 && an <= bb ? an : null;
       return true;
     };
 
@@ -967,6 +983,7 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       pots: pots,
       smallBlind: small,
       bigBlind: big,
+      ante: ante,
       buttons: buttons,
       presets: presets,
       betInput: betInput,

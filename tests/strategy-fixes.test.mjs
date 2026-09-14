@@ -854,3 +854,85 @@ test('naked air into a crowd still checks — the multiway guard is untouched', 
   );
   assert.equal(d.action, 'CHECK', `expected a check, got ${d.action}: ${d.reasons.join(' | ')}`);
 });
+
+// ── The big blind's flat defend against a large raise ─────────────────────
+//
+// The one preflop leak that survived every other fix. Measured across the
+// fleet's modern builds, the big blind's flat defends run −201 ±144 bb/100
+// against −73.6 for folding the same spots (so the blind-carry artefact
+// cancels), −1.27bb per defend, negative for four of five users, and
+// concentrated against raises larger than 3.5bb. The existing size-aware veto
+// could not reach them: its 4.5bb floor means a raise to 5.5bb from the big
+// blind, and the whole leak sits below that.
+
+const bbSpot = (over) => ({
+  hero: [],
+  board: [],
+  potBB: 5.5,
+  toCallBB: 3,
+  heroStackBB: 100,
+  effectiveStackBB: 100,
+  position: 'BB',
+  seats: 6,
+  villains: 1,
+  villainPosition: 'CO',
+  villainWasAggressor: true,
+  villainCalledPreflop: false,
+  villainAggression: 1,
+  facingPreflopRaise: true,
+  facingThreeBet: false,
+  style: 'balanced',
+  readConfidence: 1,
+  simIterations: 12000,
+  seed: 3,
+  committedBB: 1,
+  ...over,
+});
+
+test('a marginal big-blind defend against a 4bb raise is folded', () => {
+  // 76 suited closing the action for 3 into 5.5. The chart defends it — the
+  // reason string says so — but 38% equity realising to about 30% out of
+  // position does not cover a 35% price.
+  const d = decide(bbSpot({ hero: c('7h 6h') }));
+  assert.equal(d.action, 'FOLD', `expected a fold, got ${d.action} (${d.reasons.join(' ')})`);
+  assert.ok(
+    d.reasons.some((r) => /out of the big blind/.test(r)),
+    `the fold must be attributed to the size rule, got: ${d.reasons.join(' | ')}`,
+  );
+  assert.ok(
+    d.alternatives.some((a) => a.action === 'CALL'),
+    'the chart line is still offered as the alternative',
+  );
+});
+
+test('a hand with enough equity still defends against the same raise', () => {
+  // A5 suited: 48% equity realises to about 38%, which clears the same price.
+  const d = decide(bbSpot({ hero: c('Ah 5h') }));
+  assert.equal(d.action, 'CALL', `A5s should still defend, got ${d.action}`);
+});
+
+test('a premium still defends against the same raise', () => {
+  for (const hand of ['Ah As', 'Kh Ks', 'Ah Kh', 'Qh Qd']) {
+    const d = decide(bbSpot({ hero: c(hand) }));
+    assert.notEqual(d.action, 'FOLD', `${hand} must not be folded from the big blind for 3bb`);
+  }
+});
+
+test('a small raise is untouched — the cheap defend is still a defend', () => {
+  // A min-raise to 2bb costs 1 into 3.5. Below the floor, so the veto never
+  // looks at it and the price rule still rescues the ordinary defends.
+  const d = decide(bbSpot({ hero: c('7h 6h'), potBB: 3.5, toCallBB: 1 }));
+  assert.notEqual(d.action, 'FOLD', 'a 3:1 price is a defend, not a fold');
+});
+
+test('the veto hands over to the bigger one above 4.5 to call', () => {
+  // Above the floor the original veto owns the spot, so this must not
+  // double-apply or change what that rule already did.
+  const d = decide(bbSpot({ hero: c('7h 6h'), potBB: 9.5, toCallBB: 6 }));
+  assert.equal(d.action, 'FOLD');
+});
+
+test('facing a 3-bet is left to the 3-bet charts', () => {
+  const d = decide(bbSpot({ hero: c('Ah Ks'), potBB: 14, toCallBB: 9, facingThreeBet: true, committedBB: 3 }));
+  assert.ok(d.reasons.every((r) => !/out of the big blind/.test(r)), 'the BB defend veto must not fire on a 3-bet');
+});

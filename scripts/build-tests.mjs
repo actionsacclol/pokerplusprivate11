@@ -207,3 +207,25 @@ await build({
   logLevel: 'silent',
 });
 console.log('[tests] hand history bundled to tests/.build/hand-history.mjs');
+
+// The three rules that decided a fold of pocket kings, a play-money session
+// booked in chips and a stop-loss that fired on a half-typed number. Each is
+// pure so the export that exposed it can be pinned as a test.
+for (const [entry, out] of [
+  [['shared', 'stake', 'allin.ts'], 'stake-allin.mjs'],
+  [['shared', 'stake', 'venue.ts'], 'stake-venue.mjs'],
+  [['shared', 'poker', 'rake.ts'], 'sim-rake.mjs'],
+  [['shared', 'stake', 'liveness.ts'], 'stake-liveness.mjs'],
+  [['shared', 'limits.ts'], 'limits.mjs'],
+]) {
+  await build({
+    entryPoints: [path.join(root, ...entry)],
+    outfile: path.join(root, 'tests', '.build', out),
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    target: 'es2021',
+    logLevel: 'warning',
+  });
+}
+console.log('[tests] commitment, liveness and limit rules bundled to tests/.build/{stake-allin,stake-liveness,limits}.mjs');

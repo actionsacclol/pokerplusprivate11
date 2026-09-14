@@ -11,7 +11,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readBlinds, readPot, readPrice } from './.build/stake-price.mjs';
+import { readBlinds, readPot, readPrice, resolveStake } from './.build/stake-price.mjs';
+import { evBet, evCall, rakeOf } from './.build/poker.mjs';
 
 /** The action bar as the extractor hands it over. */
 const bar = (...labels) => labels.map((label) => ({ label, disabled: false }));
@@ -171,4 +172,103 @@ test('a blind that was never printed stays unread', () => {
   assert.equal(readBlinds(null, 0.02), null);
   assert.equal(readBlinds(NaN, 0.02), null);
   assert.equal(readBlinds(-0.01, 0.02), null);
+});
+
+// ── Carrying the stake across a pass that could not read it ──────────────
+//
+// AnteUp7899 2026-09-13T01-00-23: the first pass read 25/50, every later one
+// read nothing, and the table fell back to chipsPerBB = 1. Five hands were
+// booked at their chip deltas (−5, −5, −53.5, −30, −7.5 = "−101bb"), the
+// 100bb stop-loss fired, and the real loss was 106 chips.
+
+test('a pass that reads the blinds is believed as read, never as carried', () => {
+  const now = { smallBlind: 0.05, bigBlind: 0.1 };
+  assert.deepEqual(resolveStake(now, { smallBlind: 25, bigBlind: 50, tableId: '1575161' }, '1575161'), {
+    stake: now,
+    carried: false,
+  });
+});
+
+test('a failed read at the same table keeps the last stake that read there', () => {
+  const last = { smallBlind: 25, bigBlind: 50, tableId: '1575161' };
+  assert.deepEqual(resolveStake(null, last, '1575161'), { stake: { smallBlind: 25, bigBlind: 50 }, carried: true });
+});
+
+test('a failed read at a different table, or before any read, gets no stake', () => {
+  const last = { smallBlind: 25, bigBlind: 50, tableId: '1575161' };
+  assert.deepEqual(resolveStake(null, last, '1414002'), { stake: null, carried: false }, 'not the same table');
+  assert.deepEqual(resolveStake(null, null, '1575161'), { stake: null, carried: false }, 'nothing ever read');
+});
+
+// ── Antes are dead money, not limpers ─────────────────────────────────────
+//
+// The engine infers preflop limpers from how far the pot exceeds the dead
+// money, and every site assumed 1.5 — a half-blind plus a blind. Making the
+// blind regex accept "25/50/5" (2026-09-13) let ante tables reach that
+// arithmetic for the first time, where the ante everybody posted reads as a
+// limper who is not there: an iso sized for a phantom field, and a big blind
+// "attacking limpers" on a folded-around pot.
+
+test('a stake with an ante still reads as its blinds', () => {
+  assert.deepEqual(readBlinds(25, 50), { smallBlind: 25, bigBlind: 50 });
+});
+
+test('the dead money on an ante table is the blinds plus every ante', () => {
+  // 8-handed, 0.1bb ante: 1.5 + 0.8 = 2.3bb before anybody acts.
+  const dead = (sb, bb, ante, dealtIn) => sb / bb + 1 + (ante > 0 ? (ante / bb) * dealtIn : 0);
+  assert.equal(dead(0.05, 0.1, 0.01, 8).toFixed(2), '2.30');
+  // No ante: exactly the 1.5 the engine always assumed.
+  assert.equal(dead(0.05, 0.1, 0, 6), 1.5);
+  // A room that spreads 0.02/0.05 posts 0.4bb in the small, not 0.5.
+  assert.equal(dead(0.02, 0.05, 0, 6).toFixed(2), '1.40');
+});
+
+// ── The house's cut, in the pricing ───────────────────────────────────────
+//
+// The engine could not see the rake at all: `grep -rn rake shared/` hit only
+// the recorder. Measured on two independent 1.8.0 exports, hero pays 21-26
+// bb/100 while netting about +4 — so the bot was pricing every call against a
+// pot it would only collect part of, and undervaluing every pot it could take
+// down before a flop, which the house never touches.
+
+test('a call is worth less when the pot will be taxed', () => {
+  const free = evCall(0.5, 10, 5);
+  const raked = evCall(0.5, 10, 5, 0.07);
+  assert.ok(raked < free, 'the same call cannot be worth more at a raked table');
+  assert.equal(evCall(0.5, 10, 5, 0), free, 'no rake reproduces the old number exactly');
+});
+
+test('the risk is paid in full and only the winnings are taxed', () => {
+  // 50% to win 10, paying 5. Free: 0.5*10 - 0.5*5 = 2.5.
+  // At 7%: 0.5*10*0.93 - 0.5*5 = 2.15.
+  assert.equal(evCall(0.5, 10, 5).toFixed(4), '2.5000');
+  assert.equal(evCall(0.5, 10, 5, 0.07).toFixed(4), '2.1500');
+});
+
+test('a preflop pot taken down before a flop is collected whole', () => {
+  // The asymmetry that makes aggression genuinely more valuable: the fold-out
+  // branch is untaxed, the called-and-won branch is not.
+  const uncontestedFree = evBet(3, 4, 1, 0.5, 0.07, 0);
+  const uncontestedTaxed = evBet(3, 4, 1, 0.5, 0.07, 0.07);
+  assert.ok(uncontestedFree > uncontestedTaxed, 'no flop, no drop must favour the bet that ends it');
+  assert.equal(uncontestedFree.toFixed(4), '4.0000', 'the whole pot, with certainty of a fold');
+});
+
+test('rake never turns a bet into a better bet', () => {
+  const free = evBet(5, 10, 0.4, 0.5);
+  const raked = evBet(5, 10, 0.4, 0.5, 0.07, 0.07);
+  assert.ok(raked < free);
+});
+
+test('a nonsense rake cannot invert a price', () => {
+  assert.equal(evCall(0.5, 10, 5, NaN).toFixed(4), '2.5000', 'not a number is no rake');
+  assert.equal(evCall(0.5, 10, 5, -1).toFixed(4), '2.5000', 'negative is no rake');
+  // Clamped at half the pot, so a broken cap table cannot make winning worthless.
+  assert.ok(evCall(1, 10, 0, 5) >= 5);
+});
+
+test('the cap makes a big pot proportionally cheaper to win', () => {
+  const small = rakeOf(100, true) / 100;
+  const huge = rakeOf(2000, true) / 2000;
+  assert.ok(huge < small, 'once the cap binds the effective rate falls');
 });

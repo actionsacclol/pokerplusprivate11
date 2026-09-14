@@ -22,6 +22,7 @@ import {
   vsThreeBetCharts,
   type ObservedVillain,
   type Position,
+  type VillainRangeInput,
 } from './charts';
 import { handEquity } from './equity';
 import {
@@ -36,6 +37,7 @@ import {
   tidyBet,
 } from './odds';
 import { bluffRelief, type BluffSettings } from './bluff';
+import { rakeOf, type RakeRule } from './rake';
 import { parseRange, rangePercent, unionRange, weightOf, type Range } from './ranges';
 import { bettingRange, modelResponse, type ContinueModel } from './response';
 import { analyseStrength, type HandStrength } from './strength';
@@ -56,6 +58,34 @@ export interface Spot {
   seats: number;
   /** Opponents still in the hand, excluding hero. */
   villains: number;
+  /**
+   * The dead money posted before anybody acts, in big blinds: the blinds, plus
+   * every player's ante when the table spreads one.
+   *
+   * Preflop limpers are inferred from how far the pot exceeds this figure, and
+   * every site below assumed 1.5 — a half-blind plus a blind, nothing else.
+   * That is right on the cash tables this bot has played and wrong the moment
+   * an ante appears: an 8-handed table posting a tenth-blind ante puts 0.8bb
+   * extra in before the deal, which reads as a limper who is not there, and a
+   * big-blind ante reads as one on every single hand. The consequences are an
+   * iso-raise sized for a field that does not exist and a big blind attacking
+   * limpers who never limped.
+   *
+   * Optional and 1.5 when absent, so every existing caller and every test
+   * prices exactly as it did before.
+   */
+  deadBB?: number;
+  /**
+   * The house's cut at this table.
+   *
+   * Absent means "price as though the game were free", which is what every
+   * caller did before 2026-09-13 and is still what the pure-engine tests do.
+   * The app supplies the measured structure, because a bot that prices calls
+   * against a pot it will only collect 93% of is systematically paying to see
+   * cards it should have folded — and, more interestingly, undervaluing every
+   * pot it can take down before a flop is dealt, which the house never taxes.
+   */
+  rake?: RakeRule;
   villainPosition?: Position | null;
   villainWasAggressor: boolean;
   villainCalledPreflop: boolean;
@@ -239,6 +269,28 @@ export interface StrategyTuning {
    * no single right answer against an unknown pool, so it is a dial.
    */
   villainTightness: number;
+  /**
+   * What an isolation raise over limpers is raised to: this many big blinds,
+   * plus one more for every limper.
+   *
+   * Separate from the ordinary open size because the two are answering
+   * different questions. An open is priced against players yet to act; an
+   * isolation raise is priced against players who have already put money in
+   * and are deciding whether to put in more, and this pool answers that
+   * question by the price.
+   *
+   * Measured over 886 villain hands: a limper facing an isolation of 3.5bb or
+   * less folds 19% of the time, and one facing more than 5.5bb folds 69%.
+   * Adversarial review put the narrower, more careful 3.5-to-6.5bb comparison
+   * at 19% against 56%. Either way the pool is strongly price-elastic, which
+   * is the opposite of what the tier-2 roadmap assumed when it proposed this
+   * change for the opposite reason.
+   *
+   * Default 2.5 reproduces the old behaviour exactly — `2.5 + limpers` is what
+   * the code did before this became a knob — so the dial has to be moved
+   * deliberately and no existing profile changes under anyone.
+   */
+  isoBase: number;
 }
 
 export function tuningForStyle(style: RiskStyle): StrategyTuning {
@@ -247,11 +299,47 @@ export function tuningForStyle(style: RiskStyle): StrategyTuning {
     valueGate: style === 'conservative' ? 0.68 : style === 'aggressive' ? 0.55 : 0.61,
     betMargin: style === 'conservative' ? 0.08 : style === 'aggressive' ? 0 : 0.03,
     villainTightness: 1,
+    isoBase: DEFAULT_ISO_BASE,
   };
 }
 
+/**
+ * The isolation base in force when nothing says otherwise.
+ *
+ * Deliberately the historical value. Changing this changes how ~9% of all
+ * hands are played, so it moves only when a measurement says to and when the
+ * release it ships in is one where the effect can be attributed.
+ */
+export const DEFAULT_ISO_BASE = 2.5;
+
 function tuningOf(spot: Spot): StrategyTuning {
   return spot.tuning ?? tuningForStyle(spot.style);
+}
+
+/**
+ * The share of a pot the house will take, as a fraction, honouring the cap.
+ *
+ * A fraction rather than an amount because that is what the EV functions want,
+ * and computing it per pot is what makes the cap bind correctly: on a big pot
+ * the drop stops growing, so the effective rate falls and a large pot is
+ * proportionally cheaper to win than a medium one.
+ */
+function rakeFractionOf(spot: Spot, potBB: number): number {
+  const rule = spot.rake;
+  if (!rule || !(potBB > 0)) return 0;
+  return rakeOf(potBB, true, rule) / potBB;
+}
+
+/**
+ * The rake on a pot won *now*, without another card being dealt.
+ *
+ * Preflop that is zero under no-flop-no-drop — a raise everyone folds to is
+ * collected whole. Postflop the flop has already come, so the pot is raked
+ * whoever wins it and whenever.
+ */
+function rakeIfUncontestedOf(spot: Spot, potBB: number, street: Street): number {
+  if (street === 'preflop' && spot.rake?.noFlopNoDrop !== false) return 0;
+  return rakeFractionOf(spot, potBB);
 }
 
 /**
@@ -365,6 +453,37 @@ function commitBandOk(strength: HandStrength, startEff: number, villains: number
 
 // ── Preflop ───────────────────────────────────────────────────────────────
 
+/**
+ * One villain's read, applied to that villain and to nobody else.
+ *
+ * `estimateVillainRange` blends a measured read into the positional chart, and
+ * the result was then filled across every opponent in the equity solve:
+ * `new Array(villains).fill(villainRange)`. With one player read as a 60%-VPIP
+ * station, hero was solved against a table of identical stations — including
+ * the seats nothing whatsoever is known about.
+ *
+ * This is the same defect, and the same fix, as the one already documented a
+ * few lines below for `bettingExpansion`: the narrowed betting range belongs to
+ * the player who bet, and a read belongs to the player it was measured on.
+ * Everyone else keeps the chart, which is the honest statement that they have
+ * told us nothing.
+ *
+ * Heads-up this is a no-op, which is why it survived. With reads off — still
+ * the default — it is also a no-op, because the blended range and the chart
+ * range are then the same object's worth of information. It bites exactly where
+ * it did the damage: multiway, with a read.
+ */
+function readRanges(
+  blended: Range,
+  villains: number,
+  spot: Spot,
+  chartInput: Omit<VillainRangeInput, 'observed'>,
+): Range[] {
+  if (villains <= 1 || !spot.villainObserved) return new Array(villains).fill(blended);
+  const chartOnly = estimateVillainRange({ ...chartInput, observed: null });
+  return Array.from({ length: villains }, (_, i) => (i === 0 ? blended : chartOnly));
+}
+
 function decidePreflop(spot: Spot, strength: HandStrength, started: number): Decision {
   const [a, b] = spot.hero;
   const gate = weightGate(spot);
@@ -374,6 +493,9 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   const eff = spot.effectiveStackBB;
   const pot = spot.potBB;
   const toCall = spot.toCallBB;
+  // Blinds plus antes, so "how far does the pot exceed the dead money" means
+  // limpers rather than the ante everybody posted. See `Spot.deadBB`.
+  const dead = spot.deadBB ?? 1.5;
   const required = potOdds(toCall, pot);
   const committed = Math.max(0, spot.committedBB ?? 0);
   const startEff = eff + committed;
@@ -486,7 +608,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // and whatever hand makes it (value or bluff) then plays a bloated
       // multiway pot it built itself.
       const openTo = toCall + inFront;
-      const callers = Math.max(0, Math.min(3, Math.round((pot - 1.5 - openTo) / Math.max(1, openTo))));
+      const callers = Math.max(0, Math.min(3, Math.round((pot - dead - openTo) / Math.max(1, openTo))));
       // 4x/5x, up from 3x/4x. The 3-bet range above is now value-only, and a
       // value range against a pool that folds to 3-bets 22-27% of the time
       // wants the pot big while it is ahead — the small "keep their bluffs in"
@@ -520,10 +642,16 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     // Money in front with nobody raising is a limp, and a limped field is
     // raised bigger, not at the open size: every limp left uncharged is a
     // cheap flop handed to the widest range at the table.
-    const limpers = toCall > 0 ? Math.max(0, Math.min(3, Math.round(pot - 1.5))) : 0;
+    const limpers = toCall > 0 ? Math.max(0, Math.min(3, Math.round(pot - dead))) : 0;
     if (chartWeight >= gate) {
       action = 'RAISE';
-      const openSize = spot.position === 'SB' ? 3 : 2.5;
+      // With limpers in, this is an isolation raise and is priced as one; with
+      // none it is an ordinary open and keeps the open size. The small blind
+      // pays half a blind more either way, because it acts first every street
+      // afterwards.
+      const positionBump = spot.position === 'SB' ? 0.5 : 0;
+      const base = limpers > 0 ? tuningOf(spot).isoBase : 2.5;
+      const openSize = base + positionBump;
       sizeBB = tidyBet(clampBet(openSize + limpers, 2, eff));
       reasons.push(
         limpers > 0
@@ -546,7 +674,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // The BB never opens, so the RFI chart is empty here — but a field of
       // limpers is still worth attacking with the top of the range, and the
       // 3-bet chart is the value-heavy shape that does it.
-      const bbLimpers = Math.max(0, Math.min(4, Math.round(pot - 1.5)));
+      const bbLimpers = Math.max(0, Math.min(4, Math.round(pot - dead)));
       const iso = vsRaiseCharts('BB', 'CO', spot.seats).threeBet;
       const isoW = weightOf(iso, a, b);
       if (bbLimpers > 0 && isoW >= gate) {
@@ -586,7 +714,18 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   const eq = handEquity(spot.hero, [], Math.max(1, spot.villains), {
     iterations: spot.simIterations ?? 6000,
     seed: spot.seed,
-    villainRanges: new Array(Math.max(1, spot.villains)).fill(villainRange),
+    // The read belongs to the player it is about. See `readRanges`.
+    villainRanges: readRanges(villainRange, Math.max(1, spot.villains), spot, {
+      position: spot.villainPosition ?? null,
+      seats: spot.seats,
+      wasPreflopAggressor: facingRaise,
+      calledPreflop: spot.villainCalledPreflop,
+      streetAggression: 0,
+      betToPot: 0,
+      raiseToPot: facingRaise && toCall > 0 ? betToPotRatio(toCall, pot) : 0,
+      raiseNumber: spot.facingThreeBet ? 2 : 1,
+      street: 'preflop',
+    }),
     timeBudgetMs: 120,
   });
 
@@ -612,6 +751,47 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
         `and ${strength.label} wins ${(eq.equity * 100).toFixed(1)}% against that — short of the ${(required * 100).toFixed(0)}% price. Folding.`,
     );
     alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'the chart line, priced against an ordinary raise' });
+  }
+
+  /**
+   * The same veto, lowered for the big blind, where the flat defend is the one
+   * preflop leak that survived every other fix.
+   *
+   * Measured across the fleet's modern builds: the big blind's flat defends run
+   * −201 ±144 bb/100 against −73.6 for folding the same spots, which is −1.27bb
+   * every time it happens, negative for four of five users, and concentrated
+   * against raises larger than 3.5bb. The veto above cannot reach them — its
+   * 4.5bb floor was set to keep single-raised pots out entirely, and from the
+   * big blind a raise to 5.5bb is what it takes to cost 4.5 to call. The whole
+   * leak sits in the gap below it.
+   *
+   * Two differences from the veto above, both because of where hero is sitting:
+   * the floor drops to 2.5 to call (a raise to 3.5bb, where the measurement
+   * says the damage starts), and equity is discounted by the same 0.8
+   * realisation factor the defend rule below already uses, because the big
+   * blind plays every remaining street out of position and closing the action
+   * once does not change that.
+   *
+   * Deliberately narrow: only the big blind, only a single raise, and the
+   * defend rule below still rescues a hand the price genuinely justifies.
+   */
+  if (
+    action === 'CALL' &&
+    spot.position === 'BB' &&
+    facingRaise &&
+    !spot.facingThreeBet &&
+    !reJamDepth &&
+    toCall > 2.5 &&
+    toCall <= 4.5 &&
+    eq.equity * 0.8 < required - 0.02
+  ) {
+    action = 'FOLD';
+    sizeBB = 0;
+    reasons.push(
+      `A raise to ${(toCall + inFront).toFixed(1)}bb is big enough that ${strength.label} does not hold its price out of the big blind — ` +
+        `${(eq.equity * 100).toFixed(1)}% equity realises to about ${(eq.equity * 80).toFixed(0)}% from out of position, against a ${(required * 100).toFixed(0)}% price. Folding.`,
+    );
+    alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'the chart line, which cannot see the raise size' });
   }
 
   // The chart is the plan; the price is the veto. Out of the big blind against
@@ -703,7 +883,9 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
 
   let ev: number;
   if (action === 'CALL') {
-    ev = evCall(eq.equity, pot, toCall);
+    // A preflop call brings a flop, so the pot hero is calling to win will be
+    // raked even though the fold-out case above would not have been.
+    ev = evCall(eq.equity, pot, toCall, rakeFractionOf(spot, pot + toCall));
     reasons.push(`${(eq.equity * 100).toFixed(1)}% equity against their range, needing ${(required * 100).toFixed(0)}% to call.`);
     alternatives.push({ action: 'FOLD', sizeBB: 0, ev: 0 });
   } else if (action === 'FOLD') {
@@ -913,7 +1095,18 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
   const eqResult = handEquity(spot.hero, spot.board, villains, {
     iterations: spot.simIterations ?? 15000,
     seed: spot.seed,
-    villainRanges: new Array(villains).fill(villainRange),
+    // The read belongs to the player it is about, exactly as the betting
+    // expansion above belongs to the player who bet. See `readRanges`.
+    villainRanges: readRanges(villainRange, villains, spot, {
+      position: spot.villainPosition ?? null,
+      seats: spot.seats,
+      wasPreflopAggressor: spot.villainWasAggressor,
+      calledPreflop: spot.villainCalledPreflop,
+      calledThreeBet: spot.villainCalledThreeBet ?? false,
+      streetAggression: spot.villainAggression,
+      betToPot,
+      street,
+    }),
     villainExpansions: expansions,
     timeBudgetMs: 350,
   });
@@ -958,7 +1151,14 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const eqCalled = realiseEquity(raw, aheadOfCallersFactor(raw, calledRealisation));
     return {
       total,
-      ev: evBet(total, potIfFolded, model.foldEquity, eqCalled),
+      ev: evBet(
+        total,
+        potIfFolded,
+        model.foldEquity,
+        eqCalled,
+        rakeFractionOf(spot, potIfFolded + total * 2),
+        rakeIfUncontestedOf(spot, potIfFolded, street),
+      ),
       foldEquity: model.foldEquity,
       eqCalled: raw,
       fraction,
@@ -978,7 +1178,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // Calling is priced on realised equity rather than raw: a marginal hand out
     // of position with two cards to come does not get to show down every time
     // it was ahead when it called.
-    const evC = evCall(realiseEquity(eq, realisation), pot, toCall);
+    const evC = evCall(realiseEquity(eq, realisation), pot, toCall, rakeFractionOf(spot, pot + toCall));
 
     const raiseTarget = clampBet(toCall + 0.65 * (pot + 2 * toCall), toCall * 2, eff);
     const raiseTo = tidyBet(commitSize(raiseTarget, eff, pot + raiseTarget * 2));
@@ -1040,7 +1240,16 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
         const vsValue = handEquity(spot.hero, spot.board, villains, {
           iterations: Math.max(2000, Math.round((spot.simIterations ?? 15000) / 4)),
           seed: spot.seed,
-          villainRanges: new Array(villains).fill(villainRange),
+          villainRanges: readRanges(villainRange, villains, spot, {
+            position: spot.villainPosition ?? null,
+            seats: spot.seats,
+            wasPreflopAggressor: spot.villainWasAggressor,
+            calledPreflop: spot.villainCalledPreflop,
+            calledThreeBet: spot.villainCalledThreeBet ?? false,
+            streetAggression: spot.villainAggression,
+            betToPot,
+            street,
+          }),
           villainExpansions: Array.from({ length: villains }, (_, i) => (i === 0 ? valueSlice : null)),
           timeBudgetMs: 120,
         });

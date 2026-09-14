@@ -73,8 +73,17 @@ export function bluffBreakEven(betToPot: number): number {
  * confirmed independently by two reviewers against this file's own
  * conventions.
  */
-export function evCall(equity: number, pot: number, toCall: number): number {
-  return equity * pot - (1 - equity) * toCall;
+export function evCall(equity: number, pot: number, toCall: number, rake = 0): number {
+  // The money risked is paid in full; the money won arrives net of the drop.
+  // `rake` is the *effective* fraction for this pot — already capped by the
+  // caller — and defaults to zero so every existing caller prices exactly as
+  // it did before.
+  return equity * pot * (1 - clampRake(rake)) - (1 - equity) * toCall;
+}
+
+/** A fraction of a pot, and nothing stranger. */
+function clampRake(rake: number): number {
+  return Number.isFinite(rake) ? Math.max(0, Math.min(0.5, rake)) : 0;
 }
 
 /**
@@ -82,9 +91,26 @@ export function evCall(equity: number, pot: number, toCall: number): number {
  * equity when called. Approximate — it assumes the hand goes to showdown after
  * the call, which understates the value of position and future streets.
  */
-export function evBet(size: number, pot: number, foldEquity: number, equityWhenCalled: number): number {
-  const folded = foldEquity * pot;
-  const called = (1 - foldEquity) * (equityWhenCalled * (pot + size) - (1 - equityWhenCalled) * size);
+export function evBet(
+  size: number,
+  pot: number,
+  foldEquity: number,
+  equityWhenCalled: number,
+  rake = 0,
+  rakeIfUncontested = rake,
+): number {
+  // Two different rakes, and the difference is the whole point of modelling it.
+  //
+  // When the bet goes through uncontested the pot is collected at
+  // `rakeIfUncontested`; when it is called and hero wins at showdown it is
+  // collected at `rake`. Preflop those are not the same number — no flop, no
+  // drop, so a raise that takes it down before the flop is collected whole
+  // while the same pot won after a call has been taxed. That asymmetry is a
+  // real edge for aggression that the engine could not see at all, because it
+  // did not know the house existed.
+  const folded = foldEquity * pot * (1 - clampRake(rakeIfUncontested));
+  const called =
+    (1 - foldEquity) * (equityWhenCalled * (pot + size) * (1 - clampRake(rake)) - (1 - equityWhenCalled) * size);
   return folded + called;
 }
 

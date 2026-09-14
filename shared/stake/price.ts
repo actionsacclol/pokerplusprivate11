@@ -191,3 +191,41 @@ export function readBlinds(smallBlind: number | null, bigBlind: number | null): 
   if (ratio < 1.5 || ratio > 3) return null;
   return { smallBlind, bigBlind };
 }
+
+export interface Stake {
+  smallBlind: number;
+  bigBlind: number;
+}
+
+/** A stake that was read, and where. */
+export interface RememberedStake extends Stake {
+  tableId: string | null;
+}
+
+/**
+ * The stake to convert this pass at, when the blinds could not be read.
+ *
+ * A pass that cannot read the blinds used to fall back to `chipsPerBB = 1`, so
+ * every stack and bet on it came through in raw chips — and the autopilot's
+ * stake guard, sensibly gated on a *successful* read, never saw it. On a
+ * 25/50 table with antes (the blind text stops matching once a third number
+ * is printed) that booked a 106-chip session as −101bb and halted it on the
+ * stop-loss after five hands.
+ *
+ * The chips are still on screen; only the unit went missing. So a failed read
+ * at the same table keeps converting at the last stake that did read there,
+ * flagged as carried so the caller can say so. A different table, or one
+ * whose stake has never read, gets nothing — improvising a unit for money is
+ * how the chip figures got booked in the first place.
+ */
+export function resolveStake(
+  now: Stake | null,
+  last: RememberedStake | null,
+  tableId: string | null,
+): { stake: Stake | null; carried: boolean } {
+  if (now) return { stake: now, carried: false };
+  if (last && last.tableId === tableId) {
+    return { stake: { smallBlind: last.smallBlind, bigBlind: last.bigBlind }, carried: true };
+  }
+  return { stake: null, carried: false };
+}

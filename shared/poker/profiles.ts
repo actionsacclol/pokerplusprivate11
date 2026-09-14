@@ -9,7 +9,7 @@
  */
 
 import { BUILT_IN_PROFILES, type AppSettings, type StrategyProfile } from '../types';
-import { tuningForStyle, type StrategyTuning } from './decision';
+import { DEFAULT_ISO_BASE, tuningForStyle, type StrategyTuning } from './decision';
 
 /** Built-ins first, then whatever the user has made. */
 export function allProfiles(settings: AppSettings): StrategyProfile[] {
@@ -42,5 +42,8 @@ export function tuningFor(settings: AppSettings): StrategyTuning {
     valueGate: p.valueGate,
     betMargin: p.betMargin,
     villainTightness: p.villainTightness,
+    // Absent on every profile saved before the knob existed, and absent means
+    // the historical size — so an old profile plays exactly as it always did.
+    isoBase: p.isoBase ?? DEFAULT_ISO_BASE,
   };
 }

@@ -384,24 +384,29 @@ export function Autopilot() {
             <div className="mb-3 flex items-start gap-2">
               <Badge tone="warn">this table</Badge>
               <span className="text-sm text-krypt-muted">
-                This is a 0.01/0.02 table — the one stake the bot has lost at in every round measured.
+                This is a 0.01/0.02 table — the stake the bot has done worst at in the fleet's hands.
               </span>
             </div>
           )}
           <div className="text-xs font-semibold text-white mb-1.5">What the numbers say</div>
           <p className="text-[11px] leading-relaxed text-krypt-muted">
-            Pooled over 9,577 fleet hands (rounds of 2026-08-21 and 2026-09-01, default settings): 0.01/0.02 ran
-            −14.6 bb/100 over 5,192 hands, 0.05/0.1 +19.9 over 2,289, and 0.1/0.2 +33.8 over 1,495. The error bars are
-            wide (±21 to ±50), but the sign has been the same in every round and for the one player who played two
-            stakes at volume.
+            Comparing the same player on the same build at 0.01/0.02 against 0.05/0.1 and above — the only comparison
+            free of the confounds below — micro runs about 68 bb/100 worse, with an error bar of ±59 that only just
+            excludes zero. Three of the four players who span both stakes show it; one runs the other way.
+          </p>
+          <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+            Read that as a direction, not a number. Pooling every round instead gives a much bigger gap, but the builds
+            are not evenly spread across the stakes — most micro hands come from a later build than most of the bigger
+            ones — so the pooled figure is measuring two things at once and this page no longer quotes it.
           </p>
           <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
             The strategy is identical at every stake. What differs is the pool: micro tables are short-stacked, run
-            multiway, and fold less to bets, and the bot's edge is in getting paid by worse hands. Buy-in depth on its
-            own shows no measurable effect either way.
+            multiway, and fold less to bets, and the bot's edge is in getting paid by worse hands. Rake is also a
+            heavier tax there, because the pots are bigger measured in big blinds. Buy-in depth on its own shows no
+            measurable effect either way.
           </p>
           <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
-            The cheapest improvement available: sit at 0.05/0.1 or above.
+            On the evidence as it stands: prefer 0.05/0.1 or above, but do not treat it as settled.
           </p>
         </Card>
       </Section>
@@ -430,7 +435,7 @@ export function Autopilot() {
 
       <Section
         title="When it stops"
-        description="These are the point of the whole thing. The loop refuses rather than improvising, so every limit here is a real halt with a reason attached."
+        description="These are the point of the whole thing. The loop refuses rather than improvising, so every limit here is a real halt with a reason attached. Edits made while a run is going take effect once the number has sat still for three seconds, so a half-typed value never ends a session."
       >
         <Card className="grid gap-5 sm:grid-cols-2">
           <Limit

@@ -8,6 +8,11 @@ import { parseCards } from './.build/poker.mjs';
 import {
   bankroll,
   classify,
+  MEASURED_RAKE,
+  NO_RAKE,
+  rakeOf,
+  requiredEquityScale,
+  limperCallProbability,
   customVillain,
   makeRng,
   makeVillainActor,
@@ -78,6 +83,7 @@ test('a raise below the minimum is lifted to the minimum', () => {
     names: ['btn', 'sb', 'bb'],
     button: 0,
     deck: rig(0, [c('Ah Kh'), c('Qc Qd'), c('9s 9d')], c('3s 8s Jc 2d 4h')),
+    rake: NO_RAKE,
     actors: [scripted([{ kind: 'RAISE', to: 3 }, { kind: 'FOLD' }]), scripted([{ kind: 'RAISE', to: 4 }]), scripted([{ kind: 'FOLD' }])],
   });
   const sbRaise = out.log.find((l) => l.seat === 1 && l.kind === 'RAISE');
@@ -93,6 +99,7 @@ test('a short all-in that is not a full raise does not reopen the action', () =>
     names: ['btn', 'sb', 'bb'],
     button: 0,
     deck: rig(0, [c('Ah Kh'), c('Qc Qd'), c('9s 9d')], c('3s 8s Jc 2d 4h')),
+    rake: NO_RAKE,
     actors: [
       scripted([{ kind: 'RAISE', to: 4 }, { kind: 'RAISE', to: 30 }, { kind: 'CHECK' }, { kind: 'CHECK' }, { kind: 'CHECK' }]),
       scripted([{ kind: 'ALL-IN' }]),
@@ -114,6 +121,7 @@ test('side pots pay each level to the best hand eligible for it', () => {
     names: ['btn', 'sb', 'bb'],
     button: 0,
     deck: rig(0, [c('2c 2d'), c('Ah As'), c('Kh Ks')], c('2h 2s 7c 9d Jh')),
+    rake: NO_RAKE,
     actors: [scripted([{ kind: 'ALL-IN' }]), scripted([{ kind: 'ALL-IN' }]), scripted([{ kind: 'ALL-IN' }])],
   });
   assert.deepEqual(out.results.map((r) => Math.round(r * 100) / 100), [20, 30, -50]);
@@ -128,6 +136,7 @@ test('a tie splits the pot', () => {
     names: ['a', 'b'],
     button: 0,
     deck: rig(0, [c('2c 3d'), c('2h 3s')], c('5c 6d 7h 8s 9c')),
+    rake: NO_RAKE,
     actors: [scripted([{ kind: 'CALL' }, { kind: 'CHECK' }, { kind: 'CHECK' }, { kind: 'CHECK' }]), scripted([{ kind: 'CHECK' }, { kind: 'CHECK' }, { kind: 'CHECK' }, { kind: 'CHECK' }])],
   });
   assert.equal(out.showdown, true);
@@ -252,4 +261,92 @@ test('the bankroll bootstrap ruins a loser and never a winner', () => {
   assert.equal(loser.ruin, 1);
   const stopped = bankroll({ results: [-1], bankrollBB: 1000, sessions: 3, handsPerSession: 100, buyInBB: 100, stopLossBB: 20, stopWinBB: 0, paths: 10, seed: 1 });
   assert.equal(stopped.meanSessionHands, 20, 'the stop-loss ends the session');
+});
+
+// ── The house's cut ───────────────────────────────────────────────────────
+//
+// The simulated table awarded the whole pot until 2026-09-13. That flattered
+// every absolute winrate it produced, but the serious consequence was that it
+// made the simulator unable to evaluate any rake-aware change: a hero that
+// correctly declines a marginal call because the pot will be taxed simply
+// loses EV in a model where the pot is not taxed, so the right change would
+// have measured as a regression.
+
+test('no flop, no drop', () => {
+  assert.equal(rakeOf(40, false), 0, 'a pot that never saw a flop is not raked');
+  assert.ok(rakeOf(40, true) > 0);
+});
+
+test('the rake is a percentage, capped', () => {
+  assert.equal(rakeOf(100, true, { percent: 0.07, capBB: 30, noFlopNoDrop: true }).toFixed(2), '7.00');
+  assert.equal(rakeOf(1000, true, { percent: 0.07, capBB: 30, noFlopNoDrop: true }), 30, 'the cap binds');
+  assert.equal(rakeOf(40, true, NO_RAKE), 0, 'and it can be switched off entirely');
+});
+
+test('a raked hand loses exactly the rake from the table', () => {
+  // The property the real-export estimator relies on: the sum of every seat's
+  // result is minus the rake, because the drop is the money that left.
+  const out = playHand({
+    stacks: [100, 100],
+    names: ['a', 'b'],
+    button: 0,
+    deck: rig(0, [c('Ah As'), c('Kh Ks')], c('2c 7d 9h Jc 3s')),
+    actors: [
+      scripted([{ kind: 'RAISE', to: 4 }, { kind: 'BET', to: 6 }, { kind: 'CHECK' }, { kind: 'CHECK' }]),
+      scripted([{ kind: 'CALL' }, { kind: 'CALL' }, { kind: 'CHECK' }, { kind: 'CHECK' }]),
+    ],
+  });
+  const sum = out.results.reduce((a, b) => a + b, 0);
+  assert.ok(out.rakeBB > 0, 'a hand that saw a flop was raked');
+  assert.equal(sum.toFixed(6), (-out.rakeBB).toFixed(6), 'the table is down exactly the rake');
+});
+
+test('an uncalled bet is not raked', () => {
+  // Betting into a table that folds must not be taxed — no cardroom does it,
+  // and doing so would charge hero for aggression that won nothing extra.
+  const out = playHand({
+    stacks: [100, 100],
+    names: ['a', 'b'],
+    button: 0,
+    deck: rig(0, [c('Ah As'), c('Kh Ks')], c('2c 7d 9h Jc 3s')),
+    actors: [
+      scripted([{ kind: 'RAISE', to: 4 }, { kind: 'BET', to: 40 }]),
+      scripted([{ kind: 'CALL' }, { kind: 'FOLD' }]),
+    ],
+  });
+  // The pot was 8 when the flop came; the 40 went in uncalled and came back.
+  assert.ok(out.rakeBB <= 8 * 0.07 + 1e-9, `only the contested 8bb is rakeable, took ${out.rakeBB}`);
+});
+
+test('rake-aware pricing makes a call need more equity, never less', () => {
+  assert.equal(requiredEquityScale(10, 5, NO_RAKE), 1, 'no rake, no correction');
+  const s = requiredEquityScale(10, 5);
+  assert.ok(s > 1 && s < 1.2, `a modest correction, got ${s}`);
+});
+
+// ── The limper's price ────────────────────────────────────────────────────
+//
+// `rng() < 0.85` regardless of the raise size, with the sizeFactor computed
+// directly above it applied to everyone except the limpers. Forcing isolation
+// raises at 3.8 / 6.7 / 9.2bb produced fold rates of 21% / 21% / 21%, so the
+// simulator could not evaluate isolation sizing at all — which is the single
+// biggest strategy candidate the 2026-09-13 swarm produced.
+
+test('the limper call curve passes through its measured anchors', () => {
+  assert.equal((100 * limperCallProbability(3.5)).toFixed(0), '81', '19% fold to a 3.5bb iso');
+  assert.equal((100 * limperCallProbability(6.5)).toFixed(0), '44', '56% fold to a 6.5bb iso');
+});
+
+test('a bigger isolation raise always folds out more limpers', () => {
+  let prev = 1;
+  for (const size of [2, 3, 3.5, 4, 5, 6, 7, 8, 10]) {
+    const p = limperCallProbability(size);
+    assert.ok(p < prev, `call rate must fall as the raise grows (${size}bb gave ${p} after ${prev})`);
+    prev = p;
+  }
+});
+
+test('the curve stays a probability at absurd sizes', () => {
+  assert.ok(limperCallProbability(200) >= 0 && limperCallProbability(200) < 0.01);
+  assert.ok(limperCallProbability(0.5) > 0.9 && limperCallProbability(0.5) <= 1);
 });

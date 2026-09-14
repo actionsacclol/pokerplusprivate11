@@ -22,7 +22,10 @@ strategyHash, tuning, bluff, useOpponentReads), never on the export header.
 
 Rules baked in (see research/fleet-2026-09-01.md):
 - `heroCommittedBB` is 0 on all-in hands; never use "result ≥ 20 with committed ≤ 1" as a phantom-win test without excluding all-ins.
-- Style tuning is not in `strategyHash`; cohort on `tuning` too.
+- Style tuning IS in `strategyHash` (verified 2026-09-13: the hash is version +
+  chartFingerprint + bluff + tuning + reads). Cohorting on `tuning` as well
+  double-splits every modern round. It is still needed to read 1.7.0-era and
+  older data, where the hash did not include it.
 - Per-position figures are a mixture on every build until the blind carry is fixed.
 
 ## Hand-history events (1.8.0+)

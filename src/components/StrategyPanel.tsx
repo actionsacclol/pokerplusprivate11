@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Check, Trash2 } from 'lucide-react';
 import { BUILT_IN_PROFILES, PROFILE_LIMITS, type StrategyProfile } from '@shared/types';
+import { DEFAULT_ISO_BASE } from '@shared/poker/decision';
 import { Card, GhostButton, Section, TextInput } from './common';
 import { useAppState } from '../state/AppStateProvider';
 import { useToast } from '../state/ToastProvider';
@@ -66,6 +67,16 @@ const KNOBS = [
     atMin: 'Takes any edge',
     atMax: 'Needs a clear edge before betting',
     describe: (v: number) => `a bet must beat checking by ${(v * 100).toFixed(1)}% of the pot`,
+  },
+  {
+    key: 'isoBase' as const,
+    label: 'Isolation raise size',
+    limits: PROFILE_LIMITS.isoBase,
+    atMin: 'Small — more limpers come along',
+    atMax: 'Large — more limpers fold, but the pot is bigger when they do not',
+    describe: (v: number) =>
+      `raises limpers to ${v}bb plus one per limper` +
+      (v <= 2.5 ? ' — the measured default' : ` — about ${Math.round(100 * (1 / (1 + Math.exp(-(3.4206 - 0.5633 * (v + 1))))))}% of limpers call one limper deep`),
   },
   {
     key: 'villainTightness' as const,
@@ -251,7 +262,11 @@ export function StrategyPanel() {
           </div>
 
           {KNOBS.map((k) => {
-            const v = selected[k.key];
+            // `isoBase` is optional on the saved profile: every profile written
+            // before the knob existed has none, and absent means the historical
+            // size. Falling back here keeps those profiles rendering — and
+            // playing — exactly as they always did.
+            const v = selected[k.key] ?? DEFAULT_ISO_BASE;
             return (
               <div key={k.key}>
                 <div className="flex items-baseline justify-between gap-3">

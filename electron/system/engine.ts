@@ -575,7 +575,10 @@ function signatureOf(read: TableRead): string {
 function observedOf(name: string): ObservedVillain | null {
   const view = opponents.get(name);
   if (!view) return null;
-  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr };
+  // Kept in step with the autopilot's copy — see the note there. `threeBet` was
+  // never populated in either, so the 3-bet branch in `estimateVillainRange`
+  // was unreachable code on every build that has ever shipped.
+  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr, threeBet: view.threeBetPct };
 }
 
 function buildSpot(read: TableRead, settings: AppSettings, seats: number, dom: DomTable): Spot {

@@ -9,6 +9,7 @@ export * from './handOrder';
 export * from './equity';
 export * from './charts';
 export * from './odds';
+export * from './rake';
 export * from './strength';
 export * from './texture';
 export * from './response';

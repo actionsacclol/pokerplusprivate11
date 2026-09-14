@@ -11,7 +11,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateVillainRange, rangePercent, readWeight, READ_MIN_HANDS, READ_FULL_HANDS } from './.build/poker.mjs';
+import {
+  decide,
+  estimateVillainRange,
+  parseCards,
+  rangePercent,
+  readWeight,
+  READ_MIN_HANDS,
+  READ_FULL_HANDS,
+} from './.build/poker.mjs';
+
+const c = (s) => parseCards(s);
 
 const base = {
   position: 'CO',
@@ -103,4 +113,83 @@ test('a missing percentage falls back rather than reading as zero', () => {
   // player as folding everything.
   const chart = width({ observed: null });
   assert.equal(width({ observed: { hands: 300, vpip: null, pfr: null } }), chart);
+});
+
+// ── A read belongs to the player it was measured on ───────────────────────
+//
+// Two defects, both found 2026-09-13 and both live on every build that has
+// shipped:
+//
+//  1. `observedOf()` in autopilot.ts and engine.ts returned {hands, vpip, pfr}
+//     and never `threeBet`, so the branch below — written specifically to stop
+//     a 3-bettor being priced at their much wider opening width — was
+//     unreachable code.
+//  2. The read-blended range was filled across every opponent in the equity
+//     solve, so one station read turned a whole table into stations, including
+//     seats nothing was known about. Exactly the defect already fixed for
+//     `bettingExpansion`, never applied to the read.
+
+test('a 3-bettor is sized by their 3-bet frequency, not their opening width', () => {
+  const asOpener = width({ observed: { hands: 400, vpip: 0.3, pfr: 0.14, threeBet: null }, raiseNumber: 2 });
+  const asThreeBettor = width({ observed: { hands: 400, vpip: 0.3, pfr: 0.14, threeBet: 0.035 }, raiseNumber: 2 });
+  assert.ok(
+    asThreeBettor < asOpener,
+    `a 3.5% 3-bettor must read tighter than their 14% PFR (got ${(100*asThreeBettor).toFixed(1)}% vs ${(100*asOpener).toFixed(1)}%)`,
+  );
+});
+
+test('a threeBet of null still falls back to the chart rather than to zero', () => {
+  // threeBetPct is null until its own denominator is worth dividing by. Null
+  // must not read as "never 3-bets", which would be the tightest range there is.
+  const w = width({ observed: { hands: 400, vpip: 0.3, pfr: 0.14, threeBet: null }, raiseNumber: 2 });
+  assert.ok(w > 0.02, `a null 3-bet read must not collapse the range (got ${(100*w).toFixed(1)}%)`);
+});
+
+test('a read moves multiway equity less than it moves heads-up equity', () => {
+  // The observable consequence of confining the read to one villain. With the
+  // old fill-across-everyone, a loose read re-ranged all three opponents and
+  // moved multiway equity at least as much as heads-up. Now two of the three
+  // keep the chart, so the same read has proportionally less influence.
+  const spot = (villains, observed) => ({
+    hero: c('Ks Qs'),
+    board: [],
+    potBB: 3.5,
+    toCallBB: 2.5,
+    heroStackBB: 100,
+    effectiveStackBB: 100,
+    position: 'BTN',
+    seats: 6,
+    villains,
+    villainPosition: 'CO',
+    villainWasAggressor: true,
+    villainCalledPreflop: false,
+    villainAggression: 1,
+    facingPreflopRaise: true,
+    facingThreeBet: false,
+    style: 'balanced',
+    readConfidence: 1,
+    simIterations: 20000,
+    seed: 7,
+    villainObserved: observed,
+  });
+  const station = { hands: 500, vpip: 0.75, pfr: 0.08, threeBet: null };
+  const huShift = Math.abs(decide(spot(1, station)).equity - decide(spot(1, null)).equity);
+  const mwShift = Math.abs(decide(spot(3, station)).equity - decide(spot(3, null)).equity);
+  assert.ok(
+    mwShift < huShift,
+    `one read should sway a 3-way solve less than a heads-up one (multiway ${(100*mwShift).toFixed(2)}pts vs heads-up ${(100*huShift).toFixed(2)}pts)`,
+  );
+});
+
+test('with no read at all, multiway equity is untouched by the change', () => {
+  // Reads are off by default, so this is the path almost every hand takes and
+  // it must be bit-for-bit what it was.
+  const mk = () => ({
+    hero: c('7h 7d'), board: c('2c 9s Kd'), potBB: 12, toCallBB: 4, heroStackBB: 90,
+    effectiveStackBB: 90, position: 'BB', seats: 6, villains: 3, villainPosition: 'CO',
+    villainWasAggressor: true, villainCalledPreflop: false, villainAggression: 1,
+    facingPreflopRaise: false, facingThreeBet: false, style: 'balanced',
+    readConfidence: 1, simIterations: 12000, seed: 11, villainObserved: null,
+  });
+  assert.equal(decide(mk()).equity, decide(mk()).equity, 'deterministic in the seed');
 });

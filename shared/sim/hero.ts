@@ -10,6 +10,7 @@
 // everywhere but the big blind) are reproduced on purpose.
 
 import type { BluffSettings } from '../poker/bluff';
+import type { RakeRule } from '../poker/rake';
 import type { Position } from '../poker/charts';
 import { decide, streetOf, type Decision, type RiskStyle, type Spot, type StrategyTuning, type Street } from '../poker/decision';
 import { hashSeed } from './rng';
@@ -22,6 +23,11 @@ export interface HeroConfig {
   bluff?: BluffSettings;
   /** Equity samples per decision. The app runs 15,000; 3,000 is within a point and five times faster. */
   simIterations?: number;
+  /**
+   * The rake the hero prices against. Should match the rake the table charges;
+   * `simulate` keeps the two in step.
+   */
+  rake?: RakeRule;
 }
 
 /** One hero decision, with what the engine saw and said. */
@@ -128,6 +134,11 @@ export function spotFor(hand: Hand, seatIdx: number, cfg: HeroConfig, seed: numb
     style: cfg.style,
     tuning: cfg.tuning,
     bluff: cfg.bluff,
+    // The hero prices against the same house the simulated table actually
+    // charges. Mismatching these is worse than having neither: a rake-free
+    // hero at a raked table overvalues every pot it calls to win, and a raked
+    // hero at a free table measures its own correctness as a loss.
+    rake: cfg.rake,
     readConfidence: 1,
     simIterations: cfg.simIterations ?? 3000,
     seed,

@@ -30,6 +30,9 @@ import { HandHistoryBuilder } from '@shared/handHistory';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
 import { chartFingerprint, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
+import { commitsStack, passiveInstead, shoveStandsIn } from '@shared/stake/allin';
+import { looksLikePlayMoney, venueOf } from '@shared/stake/venue';
+import { settleLimits, startLimits, type LimitSettle } from '@shared/limits';
 import {
   actionHumanize,
   breakDurationMs,
@@ -273,6 +276,23 @@ let sessionChipsPerBB = 0;
 let stakeChangeSeen = 0;
 let stakeChangeValue = 0;
 const STAKE_CHANGE_CONFIRMATIONS = 3;
+
+/**
+ * The session limits as enforced this run. The page writes every keystroke
+ * into the settings and this loop reads them every pass, so an edit is
+ * enforced only once it has sat still — see `shared/limits.ts`.
+ */
+let limitSettle: LimitSettle | null = null;
+
+/**
+ * Passes in a row on which the blinds could not be read and no stake could be
+ * carried. Every figure on such a pass is in raw chips, so nothing on it is
+ * booked; after enough of them the run stops rather than wait on a table it
+ * cannot price.
+ */
+let blindsUnreadPasses = 0;
+const BLINDS_UNREAD_HALT = 20;
+let blindsCarryNoted = false;
 /**
  * The most this hand has cost so far — the high-water mark of the trusted
  * stack's fall from the hand's starting stack. Recorded on the boundary as
@@ -636,6 +656,8 @@ export async function start(): Promise<StartResult> {
   sessionChipsPerBB = table.bigBlind > 0 ? table.chipsPerBB : 0;
   stakeChangeSeen = 0;
   stakeChangeValue = 0;
+  blindsUnreadPasses = 0;
+  blindsCarryNoted = false;
   handCommittedBB = 0;
   handMaxPotBB = 0;
   lastHandMaxPotBB = 0;
@@ -663,6 +685,10 @@ export async function start(): Promise<StartResult> {
   handsUntilBreak = nextBreakAfter(cfg.humanize, rng);
   shapedMaxHands = shapeLimit(cfg.maxHands, cfg.humanize, rng);
   shapedMaxMinutes = shapeLimit(cfg.maxMinutes, cfg.humanize, rng);
+  limitSettle = startLimits(
+    { stopLossBB: cfg.stopLossBB, stopWinBB: cfg.stopWinBB, maxHands: cfg.maxHands, maxMinutes: cfg.maxMinutes },
+    Date.now(),
+  );
 
   schedule();
   logger.warn(
@@ -691,12 +717,48 @@ export async function start(): Promise<StartResult> {
   // is going wrong.
   if (settings.thoughtHud.enabled) thoughtHud.show(settings);
 
+  // Which site, which currency, and whether the money is real — from the page
+  // the debugger is attached to, never from `settings.tableUrl`, which is a
+  // box the user typed in and has already been seen disagreeing with the
+  // tables a session was actually played at. Without this stake.us and
+  // stake.com pool together despite different rake caps and different pools,
+  // and Gold Coin play money enters the dataset as though it were real.
+  const conn = stakeTable.connectionState();
+  const venue = venueOf(conn.pageUrl, conn.frameUrl);
+  const shapeSaysPlayMoney = looksLikePlayMoney(
+    table.bigBlind,
+    table.seats.filter((s) => s.dealtIn).map((s) => s.stackBB),
+  );
+  if (venue.playMoney === true || shapeSaysPlayMoney) {
+    logger.warn(
+      `[autopilot] this looks like play money (${venue.currency ?? 'currency unknown'}` +
+        `${shapeSaysPlayMoney ? ', and every seat is sitting at the same round number' : ''}) — recording it as such`,
+    );
+    note({
+      kind: 'read',
+      headline: 'This table looks like play money',
+      detail: [
+        venue.currency === 'gc' ? 'the client is serving the Gold Coin room' : 'every seat is sitting at the same round stack',
+        'the session is recorded as play money so it never pools with real hands',
+      ],
+      tone: 'warn',
+    });
+  }
+
   const sessionId = recorder.start({
     table: table.tableId,
     seats: table.dealtIn,
     stackBB: table.heroStackBB,
     blinds: `${table.smallBlind}/${table.bigBlind}`,
     chipsPerBB: table.chipsPerBB,
+    site: venue.site,
+    currency: venue.currency,
+    currencyVia: venue.currencyVia,
+    // Either signal is enough to keep the hands out of a real-money cohort.
+    playMoney: venue.playMoney === true || shapeSaysPlayMoney ? true : venue.playMoney,
+    playMoneyByShape: shapeSaysPlayMoney,
+    pageUrl: venue.pageUrl,
+    frameUrl: venue.frameUrl,
     hero: settings.tableUsername,
     style: settings.style,
     tuning: tuningFor(settings),
@@ -803,6 +865,34 @@ async function tick(): Promise<void> {
     // is the only thing the failure counter was ever counting.
     transportFailures = 0;
     lastTable = table;
+
+    // A pass with no unit is not a pass to book. `stakeTable` carries the last
+    // stake that read at this table across a pass that cannot read one, so
+    // this only fires when nothing has ever read here — a table whose blind
+    // text does not parse at all. Every figure on such a pass is in raw
+    // chips, and the stake guard below, rightly gated on a read that
+    // *succeeded*, cannot see it: that is how a 106-chip play-money session
+    // was booked as −101bb and halted on the stop-loss after five hands.
+    if (sessionChipsPerBB > 0 && !(table.bigBlind > 0)) {
+      blindsUnreadPasses++;
+      if (blindsUnreadPasses >= BLINDS_UNREAD_HALT) {
+        halt(
+          'table-change',
+          `Could not read the blinds for ${blindsUnreadPasses} passes — stopping rather than book money in an unknown unit. ` +
+            'The table may have changed; start again once you are seated where the stake shows.',
+        );
+        return;
+      }
+      waitingOn = 'The blinds are unreadable — waiting for a pass that can be priced.';
+      return;
+    }
+    blindsUnreadPasses = 0;
+    if (table.blindsCarried && !blindsCarryNoted) {
+      blindsCarryNoted = true;
+      logger.warn(
+        `[autopilot] the blinds did not read this pass — converting at the ${table.smallBlind}/${table.bigBlind} last read at this table`,
+      );
+    }
     // Every pass, not just the ones where it is hero's turn. Most of what
     // there is to learn about the other players happens while hero waits.
     opponents.observe(table);
@@ -1245,13 +1335,33 @@ async function tick(): Promise<void> {
     }
 
     // ── Session limits ────────────────────────────────────────────────────
+    //
+    // The live settings, once an edit has sat still. The page writes every
+    // keystroke and this loop reads them every pass, so a stop-loss retyped
+    // from 100 to 400 passes through 4 and 40 on the way — and on 2026-09-13
+    // one such value ended a session three hands in with "at the 1bb
+    // stop-loss" while its own start record said 100. A change that is left
+    // in place for a few seconds is the setting; one that is not never was.
+    const live = { stopLossBB: cfg.stopLossBB, stopWinBB: cfg.stopWinBB, maxHands: cfg.maxHands, maxMinutes: cfg.maxMinutes };
+    if (!limitSettle) limitSettle = startLimits(live, Date.now());
+    const settled = settleLimits(limitSettle, live, Date.now());
+    const limits = settled.limits;
+    if (settled.changed) {
+      shapedMaxHands = shapeLimit(limits.maxHands, cfg.humanize, rng);
+      shapedMaxMinutes = shapeLimit(limits.maxMinutes, cfg.humanize, rng);
+      logger.warn(
+        `[autopilot] limits changed mid-run — stop-loss ${limits.stopLossBB}bb, stop-win ${limits.stopWinBB}bb, ` +
+          `max ${shapedMaxHands} hands / ${shapedMaxMinutes} min (shaped from ${limits.maxHands} / ${limits.maxMinutes})`,
+      );
+      recorder.write('limits', { ...limits, shapedMaxHands, shapedMaxMinutes });
+    }
     const net = lastStackBB - startStackBB;
-    if (cfg.stopLossBB > 0 && net <= -cfg.stopLossBB) {
-      halt('stop-loss', `Down ${Math.abs(net).toFixed(1)}bb, at the ${cfg.stopLossBB}bb stop-loss.`);
+    if (limits.stopLossBB > 0 && net <= -limits.stopLossBB) {
+      halt('stop-loss', `Down ${Math.abs(net).toFixed(1)}bb, at the ${limits.stopLossBB}bb stop-loss.`);
       return;
     }
-    if (cfg.stopWinBB > 0 && net >= cfg.stopWinBB) {
-      halt('stop-win', `Up ${net.toFixed(1)}bb, at the ${cfg.stopWinBB}bb stop-win.`);
+    if (limits.stopWinBB > 0 && net >= limits.stopWinBB) {
+      halt('stop-win', `Up ${net.toFixed(1)}bb, at the ${limits.stopWinBB}bb stop-win.`);
       return;
     }
     // Against the shaped limits, not the configured ones — a session that stops
@@ -1817,7 +1927,11 @@ async function tick(): Promise<void> {
         // an All-In pressed there commits a stack nobody chose, which is the one
         // mistake this file exists to never make. Folding a spot that wanted a
         // raise costs a pot; shoving one that did not costs the session.
-        const standsIn = plannedSizeBB >= shoveToBB * 0.9 || shoveToBB - plannedSizeBB <= 1;
+        // Against the chips behind as well as the shove-to figure: the engine's
+        // size is chips-behind once it is capped at the stack, so a shove chosen
+        // after a 3-bet (19bb in front, 99 behind) arrived here as 99 against a
+        // shove-to of 118 and failed the raise-to test alone.
+        const standsIn = shoveStandsIn(plannedSizeBB, shoveToBB, hero.stackBB);
 
         if (shoveOnBar && shoveToBB > 0 && standsIn) {
           // The client is right: at this depth the raise the solver chose *is*
@@ -1851,9 +1965,27 @@ async function tick(): Promise<void> {
           const why = shoveOnBar
             ? `the only raise on offer is a ${shoveToBB.toFixed(1)}bb shove and the solver wanted ${plannedSizeBB.toFixed(1)}bb`
             : 'the client is showing no way to size it — no preset row, no amount box';
-          const fallback = passiveInstead(action, why, decision, table);
+          // With what the solver actually asked for: a raise that *was* the
+          // stack, against a bar offering only Fold and Call, is the call — the
+          // same chips under a different label — and is taken as chosen. Left
+          // to be re-priced, it was folded: pocket kings, 19bb already in,
+          // against a jam, on an equity figure of 28% that counted two folded
+          // blinds as live opponents (AnteUp7899, 2026-09-13).
+          const fallback = passiveInstead(action, why, decision, table, { plannedSizeBB, stackBehindBB: hero.stackBB });
           logger.warn(`[autopilot] ${fallback.note}`);
           note({ kind: 'skip', headline: 'That size cannot be dialled in', detail: [fallback.note], tone: 'warn' });
+          // In the record too — the fold above was invisible in the export
+          // until the action row was read against the decision beside it.
+          recorder.write('skip', {
+            why: 'size not dialable',
+            street: decision.street,
+            solved: decision.action,
+            played: fallback.action,
+            wantedBB: round3(plannedSizeBB),
+            equity: round3(decision.equity),
+            requiredEquity: round3(decision.requiredEquity),
+            note: fallback.note,
+          });
           action = fallback.action;
           sizing = describeSizing(
             action,
@@ -1935,11 +2067,26 @@ async function tick(): Promise<void> {
     // decide that a call must be pressed as All-In, so the two halves cannot
     // drift apart: if it is a shove to the clicker, it is a shove to the gate.
     const callIsAllIn = action === 'CALL' && table.toCallBB >= hero.stackBB * 0.98;
+    // And a raise whose size is the stack, however it will be pressed. The gate
+    // used to test the action's *name*, so a RAISE routed through the Max
+    // preset walked past it: on 2026-09-13 a 91bb "raise" went in via Max with
+    // the switch off, three hands before the same switch halted a run over a
+    // flopped set because only pot-fraction presets were on screen. One rule,
+    // matched to what will actually be clicked or typed.
+    const stackVia = commitsStack({
+      action,
+      preset: sizing.preset,
+      presetsOnScreen: onScreen,
+      sizeBB: sizing.exactBB,
+      stackBehindBB: hero.stackBB,
+      toCallBB: table.toCallBB,
+    });
+    const raiseIsAllIn = stackVia === 'preset' || stackVia === 'size';
 
     // An all-in has no undo and, postflop, no button on this client — the
     // engine's own sizing mapper says to use the slider. Not something to
     // resolve by guessing, so it stops unless explicitly allowed.
-    if ((action === 'ALL-IN' || callIsAllIn) && !cfg.allowAllIn) {
+    if ((action === 'ALL-IN' || callIsAllIn || raiseIsAllIn) && !cfg.allowAllIn) {
       // Say where the switch is. "Allow all-ins" is only useful advice if you
       // already know which of several pages it lives on.
       const canClick = oneClickShove
@@ -1955,7 +2102,12 @@ async function tick(): Promise<void> {
           ? `The solver wants to call ${table.toCallBB.toFixed(1)}bb, which is everything behind (${hero.stackBB.toFixed(1)}bb). ` +
               'That is a stack-off however the button is labelled, so it stops here. ' +
               'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.'
-          : `The solver wants to get it all in (${(oneClickShove ? sizing.exactBB : mix.sizeBB).toFixed(1)}bb). ${canClick} ` +
+          : raiseIsAllIn && action !== 'ALL-IN'
+            ? `The solver wants to ${action.toLowerCase()} ${sizing.exactBB.toFixed(1)}bb, which is everything behind (${hero.stackBB.toFixed(1)}bb)` +
+              `${stackVia === 'preset' && sizing.preset ? ` — the "${sizing.preset}" preset` : ''}. ` +
+              'That is a stack-off however the button is labelled, so it stops here. ' +
+              'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.'
+            : `The solver wants to get it all in (${(oneClickShove ? sizing.exactBB : mix.sizeBB).toFixed(1)}bb). ${canClick} ` +
               'Turn on "Allow all-ins" under When it stops on this page, or take this one yourself.',
       );
       return;
@@ -2430,39 +2582,9 @@ function availableAction(
  * `why` completes the sentence "wanted to raise but …", so the console says what
  * the client was actually doing rather than only that the line changed.
  */
-function passiveInstead(
-  want: 'BET' | 'RAISE' | 'ALL-IN',
-  why: string,
-  decision: { equity: number; requiredEquity: number },
-  table: DomTable,
-): { action: 'FOLD' | 'CHECK' | 'CALL'; sizeBB: number; note: string } {
-  const has = (re: RegExp): boolean => table.buttons.some((b) => re.test(b));
-  const canCall = has(CALL_RE) && !has(CALL_ZERO_RE);
-  const canCheck = has(CHECK_RE) || has(CALL_ZERO_RE);
-  const priced = `${(decision.equity * 100).toFixed(1)}% equity against a ${(decision.requiredEquity * 100).toFixed(0)}% price`;
-  const wanted = `wanted to ${want.toLowerCase()} but ${why}`;
-
-  if (canCall) {
-    const call = decision.equity >= decision.requiredEquity;
-    return {
-      action: call ? 'CALL' : 'FOLD',
-      sizeBB: call ? table.toCallBB : 0,
-      note: `${wanted}. ${priced}, so ${call ? 'calling' : 'folding'} instead.`,
-    };
-  }
-  if (canCheck) {
-    return {
-      action: 'CHECK',
-      sizeBB: 0,
-      note: `${wanted} — checking rather than passing up a free card.`,
-    };
-  }
-  return {
-    action: 'FOLD',
-    sizeBB: 0,
-    note: `${wanted}, and there is no call on the bar either. Folding.`,
-  };
-}
+// `passiveInstead` — the passive line to take when an aggressive action cannot
+// be made at the size the solver chose — lives in `@shared/stake/allin` now,
+// beside the two other stack-commitment rules and under test.
 
 /**
  * Whether hero's two hole cards can actually be read right now.
@@ -2709,7 +2831,17 @@ function maybeTakeBreak(cfg: AppSettings['autopilot']): void {
 function observedOf(name: string): ObservedVillain | null {
   const view = opponents.get(name);
   if (!view) return null;
-  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr };
+  // `threeBet` was declared on the interface, consumed by `estimateVillainRange`,
+  // and never once populated here — so the branch written specifically to stop a
+  // 3-bettor being priced at their opening width could not fire, on any build,
+  // ever. Measured on the 2026-09-13 exports, a read changed the villain range on
+  // 7 of 331 decisions and 0 of 252 preflop ones: the whole feature was inert and
+  // every reads-on/off cohort was comparing the bot to itself.
+  //
+  // `threeBetPct` is null until its own denominator is worth dividing by —
+  // facing a 3-bet is rare — and null is passed through unchanged, so a thin
+  // sample still falls back to the chart rather than to a fabricated zero.
+  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr, threeBet: view.threeBetPct };
 }
 
 /**
@@ -2742,6 +2874,23 @@ function resolvePosition(table: DomTable, street: Street, cardsKey: string): Pos
   }
   positionLock = { cards: cardsKey, position };
   return position;
+}
+
+/**
+ * Blinds plus antes, in big blinds — what is in the pot before anybody chooses
+ * to put money in.
+ *
+ * The blinds are the pair the stake was read from rather than a constant 1.5,
+ * because a room that spreads 0.02/0.05 posts 0.4 of a big blind in the small,
+ * not half of one. The ante is per player and every dealt-in seat posts it.
+ * Falls back to the engine's historical assumption when the stake could not be
+ * read, so a pass with no blinds prices exactly as it always did.
+ */
+function deadMoneyBB(table: DomTable): number {
+  if (!(table.bigBlind > 0)) return 1.5;
+  const blinds = table.smallBlind / table.bigBlind + 1;
+  const ante = table.anteBB > 0 ? table.anteBB * Math.max(2, table.dealtIn) : 0;
+  return Number((blinds + ante).toFixed(4));
 }
 
 function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]): Spot {
@@ -2800,6 +2949,35 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
     position: heroPosition,
     seats,
     villains: Math.max(1, villains.length),
+    // The dead money actually on the felt before anybody acts. The engine
+    // infers preflop limpers from how far the pot exceeds it and assumed a
+    // half-blind plus a blind; an ante table puts more than that in on every
+    // hand, which read as a limper who was never there.
+    deadBB: deadMoneyBB(table),
+    // NOT rake-aware, deliberately, and this is the interesting negative
+    // result of 2026-09-13.
+    //
+    // The engine can now price for the house (`Spot.rake`, and the two rates in
+    // `evBet` that make a pot won before the flop untaxed). Switching it on
+    // here looked obviously right: hero pays 21-26 bb/100 in rake and was
+    // pricing every call against a pot it would only partly collect.
+    //
+    // Measured at a raked table on paired duplicate deals, a rake-aware hero
+    // beat a rake-blind one by -6.0 +-5.0 bb/100 on one set of six seeds and
+    // -1.0 +-1.7 on eight fresh ones, negative in 6 of those 8. At 0.05/0.1 it
+    // was exactly 0.0 +-4.2. So it is somewhere between slightly harmful and
+    // neutral, and nowhere a gain.
+    //
+    // The likely mechanism is two conservative biases compounding. `evBet`'s
+    // own comment admits the model "assumes the hand goes to showdown after the
+    // call, which understates the value of position and future streets" — so
+    // marginal continues are already undervalued, and a rake haircut on top
+    // folds hands that were mispriced in the same direction twice. Fix the
+    // implied-odds side first; then this is worth switching on and measuring
+    // again.
+    //
+    // Left wired end to end and under test so that day is cheap: pass
+    // `MEASURED_RAKE` here and it is live.
     villainPosition,
     // Preflop the live bet is the aggression; postflop it is *remembered*.
     // "There is a bet to call right now" used to stand in for "they raised
