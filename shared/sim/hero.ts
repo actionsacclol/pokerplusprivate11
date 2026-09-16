@@ -28,6 +28,22 @@ export interface HeroConfig {
    * `simulate` keeps the two in step.
    */
   rake?: RakeRule;
+  /**
+   * What hero has been able to measure about each seat, by seat name.
+   *
+   * The simulator hard-coded `villainObserved: null`, which meant it could not
+   * evaluate an opponent read at all — and the `exploit` knob is nothing but an
+   * opponent read, so the one profile built around it was unmeasurable. Passing
+   * the table's own profiles back in closes that.
+   *
+   * Deliberately noiseless, and that is the caveat to carry: the read here
+   * converges on villain's true frequency instead of on a sample of it, so this
+   * measures the value of a PERFECT read of a given size. The existing sample
+   * ramp (nothing under 20 hands, full trust at 60) and the ±20-point clamp in
+   * `modelResponse` keep that from being a fantasy, but a field result should
+   * be expected to come in under a simulated one.
+   */
+  reads?: Map<string, { hands: number; vpip: number | null; pfr: number | null; foldToCbet: number | null }> | null;
 }
 
 /** One hero decision, with what the engine saw and said. */
@@ -124,7 +140,11 @@ export function spotFor(hand: Hand, seatIdx: number, cfg: HeroConfig, seed: numb
     villainCalledPreflop: street !== 'preflop' && (toCall <= EPS || heroRaisedPreflop),
     villainAggression: toCall > EPS ? (raisedOnHero ? 2 : 1) : 0,
     villainBarrels: villainBetStreets.size,
-    villainObserved: null,
+    villainObserved: (() => {
+      const r = focus ? cfg.reads?.get(focus.name) : null;
+      if (!r) return null;
+      return { hands: r.hands, vpip: r.vpip, pfr: r.pfr, threeBet: null, foldToCbet: r.foldToCbet, wtsd: null };
+    })(),
     villainCalledThreeBet: street !== 'preflop' && heroThreeBetPreflop && heroRaisedPreflop,
     facingPreflopRaise: street === 'preflop' && (me.position === 'BB' ? toCall > 0.01 : toCall > 1.05),
     facingThreeBet: street === 'preflop' && raisedOnHero,

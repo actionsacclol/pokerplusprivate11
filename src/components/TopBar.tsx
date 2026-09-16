@@ -2,14 +2,26 @@ import { Eye, EyeOff, Loader2, Play, ScanLine, Square } from 'lucide-react';
 import { useAppState } from '../state/AppStateProvider';
 import { Kbd, SegButton } from './common';
 import { cls } from '../utils/format';
+import { allProfiles, needsOpponentReads } from '@shared/poker/profiles';
 import type { RiskStyle } from '@shared/types';
+
+/** The three the segmented control can draw. Anything else needs the name chip. */
+const SEGMENTED = ['tight', 'balanced', 'aggressive'];
 
 export function TopBar() {
   const { status, settings, saveSettings, analyse, toggleListening, toggleOverlay } = useAppState();
 
-  // The live profile when it is one the user made, rather than one of the three
-  // built-ins the segmented control can represent.
-  const custom = (settings.strategyProfiles ?? []).find((p) => p.id === settings.activeProfileId) ?? null;
+  // The live profile whenever the segmented control cannot represent it — a
+  // profile the user made, and also the built-ins that are not one of the three
+  // (Wander, Anchor, Predator). Searching only the user's own profiles meant
+  // those three lit up nothing and showed nothing: the header claimed no
+  // strategy at all while the engine played one.
+  const named = allProfiles(settings).find(
+    (p) => p.id === settings.activeProfileId && !SEGMENTED.includes(p.id),
+  ) ?? null;
+  // Live, but missing the reads it needs to mean anything. Same predicate the
+  // Strategy page uses, so the two cannot disagree about it.
+  const readsMissing = named !== null && needsOpponentReads(named) && !settings.useOpponentReads;
 
   return (
     <div className="px-6 py-3 border-b border-white/5 bg-krypt-void/60 backdrop-blur-md flex items-center gap-3 flex-shrink-0 relative z-10">
@@ -55,12 +67,22 @@ export function TopBar() {
         and its name is shown instead — better than lighting up a preset the
         user is not on.
       */}
-      {custom ? (
+      {named ? (
         <div
-          className="rounded-xl border border-krypt-purple/40 bg-krypt-purple/15 px-3 py-1.5 text-xs text-white/90"
-          title="A custom profile is live — change it on the Strategy page"
+          className={cls(
+            'rounded-xl border px-3 py-1.5 text-xs',
+            readsMissing
+              ? 'border-amber-400/40 bg-amber-400/15 text-amber-100'
+              : 'border-krypt-purple/40 bg-krypt-purple/15 text-white/90',
+          )}
+          title={
+            readsMissing
+              ? `${named.name} needs "Use opponent reads", which is off — its Play-the-player dial is doing nothing. Turn it on from the Strategy page.`
+              : `${named.name} is live — change it on the Strategy page`
+          }
         >
-          {custom.name}
+          {named.name}
+          {readsMissing && <span className="ml-1.5">⚠</span>}
         </div>
       ) : (
         <SegButton<string>

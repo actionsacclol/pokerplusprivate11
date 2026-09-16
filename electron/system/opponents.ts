@@ -133,6 +133,15 @@ export interface OpponentView extends OpponentStats {
   foldToThreeBetPct: number | null;
   cbetPct: number | null;
   foldToCbetPct: number | null;
+  /**
+   * How often they reach showdown having seen a flop — "went to showdown".
+   *
+   * Denominated on flops seen rather than hands dealt, which is the only
+   * denominator that means anything: a player who folds 80% preflop and calls
+   * down every flop they see is a station, and dividing by hands dealt would
+   * report them as a rock.
+   */
+  wtsdPct: number | null;
   /** How much to trust the above: 'none' | 'thin' | 'usable' | 'solid'. */
   confidence: 'none' | 'thin' | 'usable' | 'solid';
   /** A one-word read, or null when the sample cannot support one. */
@@ -660,6 +669,7 @@ function viewOf(s: OpponentStats): OpponentView {
     foldToThreeBetPct: rate(s.foldedToThreeBetHands, s.facedThreeBetHands),
     cbetPct: rate(s.cbetHands, s.cbetChanceHands),
     foldToCbetPct: rate(s.foldedToCbetHands, s.facedCbetHands),
+    wtsdPct: rate(s.showdowns, s.sawFlopHands, 8),
     confidence,
     label,
   };

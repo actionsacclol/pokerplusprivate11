@@ -371,6 +371,54 @@ const THREE_BET_VALUE_SB = 'TT+, AJs+, AQo+';
 const THREE_BET_BLUFF_SB = 'A5s:0.05';
 const CALL_SB = '22-99, ATs-AJs, KQs, KJs, QJs, JTs, AQo:0.5';
 
+// ── Defending the blinds wider ────────────────────────────────────────────
+//
+// The blinds were the one part of the preflop tree that varied with nothing.
+// `CALL_SB` and `CALL_BB` above are single fixed ranges: the same defence
+// against a nine-max under-the-gun open and against a button open three-handed,
+// where the raiser holds half the deck. That is not a small gap — recorded on
+// 2026-09-14, hero folded A9s in the small blind to a button open at a
+// three-handed table with 39.9% equity against a 33.3% price, a fold the
+// engine's own equity solve refuted on the spot.
+//
+// Steps rather than a percentile, for the reason `openRange` already gives:
+// every range in this file is hand-curated, so stepping between curated ranges
+// widens with real hands in a sensible order instead of inventing a cut-off.
+// Each step is roughly the gap between one seat and the next.
+//
+// The small blind widens harder than the big blind because it starts far
+// tighter and has the most ground to make up; the big blind's range was already
+// measured as about right and only reaches for the offsuit broadways and
+// connectors that play a single raised pot.
+const SB_DEFEND: string[] = [
+  CALL_SB,
+  // +1
+  '22-TT, A2s-AJs, K9s+, Q9s+, J9s+, T9s, 98s, 87s, AQo:0.8, AJo:0.5, KQo:0.6',
+  // +2 — three-handed and heads-up territory, where the opener is half the deck
+  '22-JJ, A2s+, K6s+, Q8s+, J8s+, T8s+, 97s+, 86s+, 76s, 65s, 54s, ATo+, KJo+, QJo, JTo:0.5',
+];
+const BB_DEFEND: string[] = [
+  CALL_BB,
+  // +1
+  '22-TT, A2s-ATs, K2s+, Q4s+, J6s+, T6s+, 95s+, 84s+, 74s+, 63s+, 53s+, A7o-AJo, KTo+, Q9o+, J9o+, T9o, 98o:0.5',
+  // +2
+  '22-JJ, A2s+, K2s+, Q2s+, J4s+, T5s+, 94s+, 83s+, 73s+, 62s+, 52s+, 43s, A2o+, K8o+, Q9o+, J9o+, T8o+, 98o, 87o:0.5',
+];
+
+/**
+ * Which defending tier a blind is on, given the dial and the table.
+ *
+ * The free extra step at four seats or fewer is the table-size awareness the
+ * charts never had. It is deliberately a step rather than a separate table:
+ * short-handed does not need a different *kind* of range, it needs the one that
+ * sits a seat or two wider, which is exactly what these tiers are.
+ */
+function defendTier(blindDefence: number, seats: number, tiers: string[]): number {
+  const step = Math.round(Number.isFinite(blindDefence) ? blindDefence : 0);
+  if (step <= 0) return 0;
+  return Math.max(0, Math.min(tiers.length - 1, step + (seats <= 4 ? 1 : 0)));
+}
+
 export interface VsRaiseCharts {
   threeBet: Range;
   call: Range;
@@ -385,7 +433,7 @@ export interface VsRaiseCharts {
  * `playersBehind`, which counts the blinds — so 2 is the button, 3 is the
  * cutoff, and 4 or more is any earlier seat.
  */
-export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): VsRaiseCharts {
+export function vsRaiseCharts(hero: Position, raiser: Position, seats: number, blindDefence = 0): VsRaiseCharts {
   const behind = playersBehind(hero, seats);
   const seat = hero === 'BB' ? 'BB' : hero === 'SB' ? 'SB' : isInPosition(hero, raiser, seats) ? 'IP' : 'OOP';
   // Only the flatting range is tiered; the 3-bet range is hero's whole reason to
@@ -420,12 +468,24 @@ export function vsRaiseCharts(hero: Position, raiser: Position, seats: number): 
         );
     }
   });
-  const call = cached(`${key}${flatTier}:call`, () => {
+  // The blinds' tier, resolved before the cache key so two tables of different
+  // sizes cannot share one cached range.
+  const bbTier = key === 'vsr:BB' ? defendTier(blindDefence, seats, BB_DEFEND) : 0;
+  const sbTier = key === 'vsr:SB' ? defendTier(blindDefence, seats, SB_DEFEND) : 0;
+  const blindKey = key === 'vsr:BB' ? `/d${bbTier}` : key === 'vsr:SB' ? `/d${sbTier}` : '';
+  const call = cached(`${key}${flatTier}${blindKey}:call`, () => {
     switch (key) {
       case 'vsr:BB':
-        return parseRange(notation('vsr:BB:call', CALL_BB), 'BB defend');
+        // Tier 0 keeps the served slot, so a pack can still override the
+        // default defence; the wider tiers are local to the build, because a
+        // pack that has never heard of them cannot serve them.
+        return bbTier === 0
+          ? parseRange(notation('vsr:BB:call', CALL_BB), 'BB defend')
+          : parseRange(BB_DEFEND[bbTier], `BB defend +${bbTier}`);
       case 'vsr:SB':
-        return parseRange(notation('vsr:SB:call', CALL_SB), 'SB flat');
+        return sbTier === 0
+          ? parseRange(notation('vsr:SB:call', CALL_SB), 'SB flat')
+          : parseRange(SB_DEFEND[sbTier], `SB defend +${sbTier}`);
       case 'vsr:IP':
         if (flatTier === '+2') return parseRange(notation('vsr:IP+2:call', CALL_IP_MANY_BEHIND), 'No flat — raise or fold');
         if (flatTier === '+1') return parseRange(notation('vsr:IP+1:call', CALL_IP_ONE_BEHIND), 'Call in position, one seat behind');
@@ -510,6 +570,33 @@ export interface ObservedVillain {
   pfr: number | null;
   /** Fraction of raise-facing spots 3-bet, or null when the sample is thin. */
   threeBet?: number | null;
+  /**
+   * How often they fold when they face a continuation bet, or null when thin.
+   *
+   * The first stat here that is not about how WIDE they are. Everything above
+   * resizes villain's range, and resizing the range is measurably close to
+   * useless against this pool: the fitted population's VPIP runs 16.7% at the
+   * first quartile and 35.7% at the third, and the chart already sits in the
+   * middle of that, so a read moves the width by a few points and the decision
+   * not at all. Measured on the 2026-09-13 exports, reads changed 7 of 331
+   * decisions and 0 of 252 preflop ones.
+   *
+   * The exploitable variance is in how they RESPOND, and it is not small:
+   * fold-to-c-bet runs 37.5% at the first quartile and 62.5% at the third — a
+   * 25-point spread that decides directly whether a bluff is free money or a
+   * donation. That number was being collected and thrown away, because nothing
+   * downstream of `ObservedVillain` could see it.
+   */
+  foldToCbet?: number | null;
+  /**
+   * How often they reach showdown once they have seen a flop, or null when thin.
+   *
+   * The other half: fold-to-c-bet says how much to bluff, this says how thin to
+   * value bet. A player who takes 30% of their flops to showdown pays off a
+   * thinner value range than one who takes 18%, and the pool's quartiles are
+   * 18.3% and 29.8%.
+   */
+  wtsd?: number | null;
 }
 
 /**

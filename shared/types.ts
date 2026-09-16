@@ -789,6 +789,24 @@ export interface StrategyProfile {
    * keeps playing exactly as it did; absent means the historical 2.5.
    */
   isoBase?: number;
+  /**
+   * How much wider the blinds defend: 0 is the historical fixed range, 1 and 2
+   * step out along curated tiers, and a table of four seats or fewer gets one
+   * step free. Absent means 0, so every profile saved before this existed is
+   * unchanged.
+   */
+  blindDefence?: number;
+  /** How hard the preflop flatting range tightens as the open grows, 0..1. */
+  raiseSizeSense?: number;
+  /** How often a monster checks back with the initiative heads-up, 0..0.6. */
+  slowplay?: number;
+  /** How hard hero folds strong hands the value half of a line has beaten, 0..1. */
+  trapAwareness?: number;
+  /**
+   * How hard to play the opponent rather than the average opponent, 0..1.
+   * Requires `useOpponentReads` as well. Absent means 0.
+   */
+  exploit?: number;
 }
 
 /**
@@ -803,6 +821,159 @@ export const BUILT_IN_PROFILES: StrategyProfile[] = [
   { id: 'tight', name: 'Tight', builtIn: true, openShift: 1, valueGate: 0.68, betMargin: 0.08, villainTightness: 1 },
   { id: 'balanced', name: 'Balanced', builtIn: true, openShift: 0, valueGate: 0.61, betMargin: 0.03, villainTightness: 1 },
   { id: 'aggressive', name: 'Aggressive', builtIn: true, openShift: -1, valueGate: 0.55, betMargin: 0, villainTightness: 0.8 },
+  // ── Wander ──────────────────────────────────────────────────────────────
+  //
+  // The grind profile: see more flops, then get away from the ones that turn
+  // into traps. It is the first profile to use the four behavioural knobs, and
+  // every one of them is there for a measured reason rather than a feel.
+  //
+  //   openShift -1       ~21% VPIP to ~24%, taken entirely from late-position
+  //                      opens and isolation. NOT from cold-calling: flatting
+  //                      with four players behind measured -1012 bb/100 over 21
+  //                      hands in this dataset while raising the same seats
+  //                      measured +131 over 87, so the extra volume comes from
+  //                      the side of the ledger that pays.
+  //   blindDefence 1     the blinds stop defending a three-handed table on
+  //                      nine-max ranges. Fixes the recorded A9s fold in the
+  //                      small blind at 39.9% equity against a 33.3% price.
+  //   raiseSizeSense 1   a 5bb open no longer buys the same flatting range as a
+  //                      2.5bb one.
+  //   slowplay 0.35      about a third of the monsters that qualify check back,
+  //                      which a bot opening wider needs because it arrives with
+  //                      them more often against players who have watched it bet
+  //                      every good hand it has ever had.
+  //   trapAwareness 0    OFF, and this is the one that did not survive its own
+  //                      measurement. The knob exists and the slider works, but
+  //                      the default is 0 because at 1 it measured -3.3 +-2.0
+  //                      bb/100 over 40,000 paired deals — resolved, not
+  //                      borderline — and there is no usable middle: at 0.5 it
+  //                      touches 13 deals in 40,000 against 162 at 1, so the
+  //                      setting is effectively binary.
+  //
+  //                      The likely fault is the bar, not the idea. The gate
+  //                      asks hero to beat 30-45% of the VALUE-ONLY slice,
+  //                      which excludes every bluff from the denominator. That
+  //                      is the right question for a bluff-catcher facing a
+  //                      second barrel — the case the original gate was built
+  //                      for, and which still runs — and much too strict for
+  //                      two pair facing one bet, where beating 44% of pure
+  //                      value is an ordinary call. Rebuilding it against the
+  //                      continuing range, bluffs included and weighted by the
+  //                      pool's measured value-heaviness, is the open task.
+  //
+  //                      Caveat worth keeping: the simulator's villains bet by
+  //                      measured frequency, so "money this big means value" is
+  //                      false there by construction, while this pool's barrels
+  //                      measure value-heavy. The sim may well under-rate this
+  //                      knob. That is a reason to test it in the field with the
+  //                      slider, not a reason to make it a default.
+  //
+  // Everything else is Balanced, deliberately: five changed numbers is already
+  // more than one round of data can attribute, and holding the rest still is
+  // what makes the comparison mean anything.
+  {
+    id: 'wander',
+    name: 'Wander',
+    builtIn: true,
+    openShift: -1,
+    valueGate: 0.61,
+    betMargin: 0.03,
+    villainTightness: 1,
+    isoBase: 2.5,
+    blindDefence: 1,
+    raiseSizeSense: 1,
+    slowplay: 0.35,
+    trapAwareness: 0,
+  },
+  // ── Anchor ──────────────────────────────────────────────────────────────
+  //
+  // The low-variance grinder, for bigger stakes and bankrolls that cannot ride
+  // out a loose bot's swings. Same trap-avoidance and raise-size sense as
+  // Wander — those are corrections, not a style — but tight rather than wide,
+  // never slowplaying, and demanding a real edge before it puts money in.
+  //
+  // Not called "GTO", and the name is the honest part. This engine is curated
+  // charts plus a Monte-Carlo equity solve; it has no equilibrium, no balanced
+  // frequencies and no node-locking, so no profile it can express is a game
+  // -theory-optimal strategy. What this one is: tight, patient, hard to trap,
+  // and the lowest-variance thing the engine can play.
+  {
+    id: 'anchor',
+    name: 'Anchor',
+    builtIn: true,
+    openShift: 1,
+    valueGate: 0.66,
+    betMargin: 0.06,
+    villainTightness: 1,
+    isoBase: 2.5,
+    blindDefence: 0,
+    raiseSizeSense: 1,
+    slowplay: 0,
+    // Off for the same measured reason as Wander's, above.
+    trapAwareness: 0,
+    exploit: 0,
+  },
+  // ── Predator ────────────────────────────────────────────────────────────
+  //
+  // The exploit profile, and the first one that plays the player instead of
+  // the average player.
+  //
+  // Every profile above resizes villain's range from their VPIP, which is why
+  // opponent reads have never changed anything: measured across the 2026-09-13
+  // exports they moved 7 decisions of 331 and 0 of 252 preflop. The reason is
+  // not the plumbing, it is the quantity. This pool's VPIP runs 16.7% at the
+  // first quartile and 35.7% at the third with the chart sitting in the middle,
+  // so knowing a player is 27% instead of 24% changes a range width by three
+  // points and a decision by nothing.
+  //
+  // What DOES vary is how they respond, and the recorder has been collecting it
+  // all along and throwing it away:
+  //
+  //   fold-to-c-bet   p25 37.5%  median 50.0%  p75 62.5%
+  //
+  // A 25-point spread there is the difference between a bluff that prints and a
+  // bluff that donates, and nothing in the engine could see it. `exploit` wires
+  // it to hero's fold equity, heads-up, clamped to 20 points either side of the
+  // model.
+  //
+  // Went-to-showdown was wired to the value gate as well and measured at zero
+  // spots moved out of eighteen, so it was cut — see the note by `valueGate`.
+  // One read that works beats two that are advertised.
+  //
+  // Balanced's preflop, exactly. The first cut of this profile tightened it —
+  // "the narrower the range, the more of the postflop sample is spots where the
+  // read has something to say" — and that reasoning was simply wrong. A read
+  // only pays when hero is in a pot, and measured over 30,000 paired deals the
+  // tighter base ran 1.3 bb/100 BEHIND Balanced while the exploit knob was
+  // worth 1.4 ahead: the preflop tightening gave back everything the exploit
+  // gained and a little more.
+  //
+  // `raiseSizeSense` is off here for the same reason. It is what made the first
+  // cut tighter (VPIP 20.5 against Balanced's 21.6) and it measured −0.4 bb/100
+  // six-handed and −2.1 three-handed. Wander keeps it because Wander is a
+  // volume profile that can afford to fold a flat; this one cannot.
+  //
+  // Requires "Use opponent reads" to be on; with it off this is Tight with
+  // raise-size sense. Both facts are in `strategyHash`, so an exploiting
+  // session can never pool with a non-exploiting one.
+  {
+    id: 'predator',
+    name: 'Predator',
+    builtIn: true,
+    openShift: 0,
+    valueGate: 0.61,
+    betMargin: 0.03,
+    villainTightness: 1,
+    isoBase: 2.5,
+    // Kept: neutral in the sim (+0.8 six-handed, +0.3 three-handed) and it is
+    // what fixes the recorded A9s fold, which the engine's own equity solve
+    // refuted at the time.
+    blindDefence: 1,
+    raiseSizeSense: 0,
+    slowplay: 0,
+    trapAwareness: 0,
+    exploit: 1,
+  },
 ];
 
 /** Bounds every profile is clamped to, and what the sliders offer. */
@@ -812,6 +983,11 @@ export const PROFILE_LIMITS = {
   betMargin: { min: 0, max: 0.15, step: 0.005 },
   villainTightness: { min: 0.5, max: 1, step: 0.05 },
   isoBase: { min: 2.5, max: 7, step: 0.5 },
+  blindDefence: { min: 0, max: 2, step: 1 },
+  raiseSizeSense: { min: 0, max: 1, step: 0.1 },
+  slowplay: { min: 0, max: 0.6, step: 0.05 },
+  trapAwareness: { min: 0, max: 1, step: 0.1 },
+  exploit: { min: 0, max: 1, step: 0.1 },
 } as const;
 
 // ── Licensing ─────────────────────────────────────────────────────────────

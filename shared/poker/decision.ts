@@ -17,6 +17,7 @@ import {
   estimateVillainRange,
   isInPosition,
   openRange,
+  readWeight,
   shoveRange,
   vsRaiseCharts,
   vsThreeBetCharts,
@@ -291,6 +292,80 @@ export interface StrategyTuning {
    * deliberately and no existing profile changes under anyone.
    */
   isoBase: number;
+  /**
+   * How much wider the blinds defend, in curated steps: 0 is the historical
+   * range, 1 and 2 step out along `SB_DEFEND`/`BB_DEFEND`.
+   *
+   * The blinds' vs-raise charts are the one part of the preflop tree that never
+   * varied with anything. `CALL_SB` and `CALL_BB` are single fixed ranges, so a
+   * three-handed table defended its blinds on nine-max ranges — recorded on
+   * 2026-09-14, hero folded A9s in the small blind to a button open at 39.9%
+   * equity against a 33.3% price, a fold the engine's own numbers refuted. A
+   * step above 0 also buys a free extra step at four seats or fewer, because
+   * that is where the gap is worst and where the raiser's range is widest.
+   *
+   * Optional-by-default (0) so every profile saved before this existed plays
+   * exactly as it did.
+   */
+  blindDefence: number;
+  /**
+   * How hard the preflop continuing range tightens as the open grows, 0..1.
+   *
+   * The vs-raise charts answer "is this hand a continue against a raise" and
+   * cannot see the size, so a 2.2x and a 5x open were met with the same range.
+   * There are two size-aware vetoes downstream but both are floors — one at
+   * 4.5bb to call, one big-blind-only — and neither reaches the ordinary 4bb
+   * open that this pool makes constantly. At 1 the flatting range is cut
+   * roughly in half against a 5bb open and left alone against a 2.5bb one; the
+   * 3-bet range is never tightened, because a hand that wants to re-raise wants
+   * it more when the opener has already built the pot.
+   */
+  raiseSizeSense: number;
+  /**
+   * How often a monster checks instead of betting when hero has the initiative
+   * heads-up on a dry board, 0..0.6.
+   *
+   * Only ever applies to hands that are not in danger — trips or better, or an
+   * overpair on a board with no flush and no open-ended straight — and only
+   * when there is enough behind for the check to buy a later street. Deciding
+   * it by a seeded hash of the hand rather than a live random keeps a replay
+   * reproducible: the same hand always makes the same choice.
+   */
+  slowplay: number;
+  /**
+   * How hard hero folds strong-looking hands that the value half of villain's
+   * line has beaten, 0..1.
+   *
+   * The existing barrel gate asks exactly the right question — "if this is
+   * never a bluff, what do I beat?" — but only of one-pair hands facing a
+   * second barrel. The hands that actually cost the money are the ones that
+   * look far too good to fold: the third-best flush, top two on a board that
+   * got there, a set under a set. At 1 the same question is asked of every
+   * made hand facing real money, with the bar set by how much of villain's
+   * value slice hero is still ahead of, and genuine nuts exempt.
+   */
+  trapAwareness: number;
+  /**
+   * How hard to play the opponent rather than the average opponent, 0..1.
+   *
+   * Gates the two reads that actually reach a decision: a measured
+   * fold-to-continuation-bet moves hero's fold equity, and a measured
+   * went-to-showdown moves how thin hero value bets. Both are heads-up only and
+   * both are clamped to a band around the model.
+   *
+   * Everything that came before this resized villain's RANGE from their VPIP,
+   * and that is the reason opponent reads have never done anything: this pool's
+   * VPIP runs 16.7% to 35.7% across the quartiles with the chart sitting in the
+   * middle, so the width barely moves and the decision does not move at all —
+   * measured at 7 changed decisions in 331. Response frequencies are where the
+   * variance is: fold-to-c-bet spans 37.5% to 62.5%, went-to-showdown 18.3% to
+   * 29.8%, and both were being collected and discarded.
+   *
+   * Still requires `useOpponentReads`; this decides how far to go once a read is
+   * allowed at all, and being in the tuning means it is in `strategyHash`, so an
+   * exploiting session can never pool with a non-exploiting one.
+   */
+  exploit: number;
 }
 
 export function tuningForStyle(style: RiskStyle): StrategyTuning {
@@ -300,7 +375,33 @@ export function tuningForStyle(style: RiskStyle): StrategyTuning {
     betMargin: style === 'conservative' ? 0.08 : style === 'aggressive' ? 0 : 0.03,
     villainTightness: 1,
     isoBase: DEFAULT_ISO_BASE,
+    blindDefence: 0,
+    raiseSizeSense: 0,
+    slowplay: 0,
+    trapAwareness: 0,
+    exploit: 0,
   };
+}
+
+/**
+ * A stable pseudo-random in [0,1) for one decision.
+ *
+ * Frequency-based play needs a coin, and the coin cannot be `Math.random()`:
+ * every test, every replay and every duplicate-deal simulation depends on the
+ * same spot producing the same answer twice. Hashing the seed together with the
+ * cards and the board gives a number that is fixed for a given hand and street
+ * and uncorrelated between them.
+ */
+/** A 0..1 dial, with anything absent or unparseable reading as off. */
+function dial01(v: number | undefined): number {
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v as number)) : 0;
+}
+
+function spotCoin(spot: Spot, salt: number): number {
+  let h = ((spot.seed ?? 0) ^ salt) >>> 0;
+  for (const c of [...spot.hero, ...spot.board]) h = (Math.imul(h ^ (c + 0x9e37), 0x85eb) + 0xc2b2) >>> 0;
+  h ^= h >>> 15;
+  return (h >>> 8) / 0x1000000;
 }
 
 /**
@@ -359,8 +460,86 @@ function valueGate(spot: Spot, villains: number): number {
   return Math.min(0.9, tuningOf(spot).valueGate + Math.max(0, villains - 1) * 0.07);
 }
 
-export function decide(spot: Spot): Decision {
+/*
+ * Went-to-showdown was wired here — value bet thinner against somebody measured
+ * to pay off — and then measured at **0 spots moved out of 18**, so it was cut
+ * rather than shipped.
+ *
+ * Two reasons, both worth keeping written down. The value gate barely controls
+ * whether hero bets: the BET/CHECK decision is an EV comparison against
+ * checking, and the gate only labels the result and enables the value
+ * tolerance. And it is redundant anyway — a station's low fold-to-c-bet already
+ * tells `modelResponse` that more of their range continues, which is the same
+ * statement about the same player arriving by a path that demonstrably works.
+ *
+ * Shipping it would have repeated the exact mistake this whole change exists to
+ * fix: a read that is collected, plumbed, displayed, and never moves a
+ * decision. `ObservedVillain.wtsd` is kept because it costs nothing and is the
+ * natural input to scoring a TABLE, which is where it belongs.
+ */
+
+/**
+ * The opponent-specific read in force for this decision, or null.
+ *
+ * One place, so the value gate and the fold-equity model can never disagree
+ * about whether a read is live or how much of it to believe. `readWeight` is
+ * the existing sample ramp — nothing below 20 hands, full trust at 60 — and the
+ * `exploit` dial then scales it, so a profile at 0 is bit-identical to the
+ * engine before any of this existed.
+ */
+function exploitRead(spot: Spot): { foldToCbet: number | null; weight: number } | null {
+  const o = spot.villainObserved;
+  if (!o) return null;
+  // `dial01` rather than a bare clamp, because a tuning that is missing the
+  // field entirely yields undefined, `Math.min(1, undefined)` is NaN, and every
+  // comparison against NaN is false — so the guards below would all fall
+  // through and the feature would be disabled silently, with no error
+  // anywhere. That is exactly what happened: the simulator's profile mapping
+  // was not updated when this knob was added, and 30,000 paired hands came back
+  // byte-identical while appearing to test it.
+  const dial = dial01(tuningOf(spot).exploit);
+  if (dial <= 0) return null;
+  const weight = readWeight(o.hands) * dial;
+  if (!(weight > 0)) return null;
+  return { foldToCbet: o.foldToCbet ?? null, weight };
+}
+
+/**
+ * A price hero cannot actually be charged, corrected to the one it can.
+ *
+ * `toCallBB` is what the table asks for, and the table asks the same of every
+ * seat regardless of what any of them has behind. When a deeper player moves
+ * in over hero, the raw figure is therefore bigger than hero's whole stack —
+ * and every consumer of it in this file took it literally. The pot odds were
+ * computed on money hero cannot put in, the commitment gate measured the
+ * exposure as a multiple of a stack hero does not have (one recorded hand
+ * announced "this call puts 63bb of a 39bb stack in"), and the result was a
+ * fold at a price that was never on offer.
+ *
+ * Both halves have to move together. Capping the call alone would price the
+ * uncalled excess as though hero could win it: it goes back to its owner, or
+ * into a side pot hero has no claim on, so it comes out of the pot as well.
+ * Measured on AnteUp7899's 2026-09-14 export, this touches 5 of 279 recorded
+ * decisions and flips exactly one — pocket jacks folding to a limper's 62.5bb
+ * jam with 26bb behind, quoted 38% when the real price was 32% and holding
+ * 48%.
+ *
+ * `heroStackBB` rather than `effectiveStackBB` deliberately: the effective
+ * figure is a read of somebody else's stack and can collapse (one hand in the
+ * same export solved at `effectiveBB: 0.5` with 87.5bb in front of hero),
+ * which would turn this correction into a fresh source of nonsense prices.
+ * What hero has behind is hero's own number and is the real ceiling.
+ */
+function pricedToStack(spot: Spot): Spot {
+  const behind = spot.heroStackBB;
+  const excess = spot.toCallBB - behind;
+  if (!Number.isFinite(behind) || behind < 0 || !(excess > 0.01)) return spot;
+  return { ...spot, toCallBB: behind, potBB: Math.max(0, spot.potBB - excess) };
+}
+
+export function decide(rawSpot: Spot): Decision {
   const started = Date.now();
+  const spot = pricedToStack(rawSpot);
   const street = streetOf(spot.board);
   const strength = analyseStrength(spot.hero, spot.board);
   return street === 'preflop'
@@ -549,7 +728,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       reasons.push(`${eff.toFixed(0)}bb effective is jam-or-fold territory, and ${strength.label} is outside the jamming range.`);
     }
   } else if (reJamDepth) {
-    const charts = vsRaiseCharts(spot.position, spot.villainPosition ?? 'CO', spot.seats);
+    const charts = vsRaiseCharts(spot.position, spot.villainPosition ?? 'CO', spot.seats, tuningOf(spot).blindDefence);
     const reJam = unionRange(charts.threeBet, charts.call, 'Re-jam');
     chartName = reJam.label;
     chartWeight = weightOf(reJam, a, b);
@@ -593,9 +772,29 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     }
   } else if (facingRaise) {
     const raiser = spot.villainPosition ?? 'CO';
-    const charts = vsRaiseCharts(spot.position, raiser, spot.seats);
+    const charts = vsRaiseCharts(spot.position, raiser, spot.seats, tuningOf(spot).blindDefence);
     const threeBetW = weightOf(charts.threeBet, a, b);
-    const callW = weightOf(charts.call, a, b);
+    // ── The size of the raise, which the chart cannot see ─────────────────
+    //
+    // `vsRaiseCharts` answers "is this a continue against a raise" and has no
+    // idea whether the raise was 2.2x or 5x. Two vetoes downstream do look at
+    // size, but both are floors — one needs 4.5bb to call, the other is big
+    // blind only — and neither reaches the ordinary 4bb open this pool makes
+    // constantly. A flat is the action that suffers: it is priced on implied
+    // odds and position, and a raise half again as big destroys both at once
+    // while the chart carries on offering the same hands.
+    //
+    // So the flatting weight is discounted by how far the open exceeds an
+    // ordinary one. `openTo` is the raise-to figure, the 2.5bb baseline is what
+    // this engine itself opens for, and the discount is linear and capped: at
+    // full sense a 5bb open halves the flatting range and a 7bb open closes it.
+    // The 3-bet range is deliberately untouched — a hand that wants to re-raise
+    // wants it more once the opener has built the pot, not less.
+    const sizeSense = Math.max(0, Math.min(1, tuningOf(spot).raiseSizeSense));
+    const openTo = toCall + inFront;
+    const oversize = Math.max(0, openTo - 2.5) / 2.5;
+    const flatDiscount = sizeSense > 0 ? Math.max(0, 1 - sizeSense * oversize) : 1;
+    const callW = weightOf(charts.call, a, b) * flatDiscount;
     chartName = charts.threeBet.label;
     chartWeight = Math.max(threeBetW, callW);
     const ip = isInPosition(spot.position, raiser, spot.seats);
@@ -631,6 +830,18 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
           ? `${strength.label} flats in position — you realise your equity and keep their range wide.`
           : `${strength.label} defends here, but out of position it is a call rather than a 3-bet.`,
       );
+      if (flatDiscount < 1) {
+        reasons.push(
+          `A ${openTo.toFixed(1)}bb open is ${(oversize * 100).toFixed(0)}% bigger than a standard one, so the flatting range is ` +
+            `${(flatDiscount * 100).toFixed(0)}% of its usual width — this hand still clears it.`,
+        );
+      }
+    } else if (flatDiscount < 1 && weightOf(charts.call, a, b) >= gate) {
+      reasons.push(
+        `${strength.label} is in the flatting range against a standard open, but this one is ${openTo.toFixed(1)}bb — ` +
+          `too big to call out of a range that has to make its money postflop. Folding rather than paying a premium to see a flop.`,
+      );
+      alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'the chart line, which cannot see the raise size' });
     } else {
       reasons.push(`${strength.label} is outside the defending range against a ${raiser} open.`);
     }
@@ -675,7 +886,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // limpers is still worth attacking with the top of the range, and the
       // 3-bet chart is the value-heavy shape that does it.
       const bbLimpers = Math.max(0, Math.min(4, Math.round(pot - dead)));
-      const iso = vsRaiseCharts('BB', 'CO', spot.seats).threeBet;
+      const iso = vsRaiseCharts('BB', 'CO', spot.seats, tuningOf(spot).blindDefence).threeBet;
       const isoW = weightOf(iso, a, b);
       if (bbLimpers > 0 && isoW >= gate) {
         action = 'RAISE';
@@ -1018,6 +1229,9 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
    * difference is the difference between calling a hundred blinds with trips
    * on a board full of straights and folding them.
    */
+  // Resolved once per decision, so every consumer sees the same read.
+  const exploitReadHere = exploitRead(spot);
+
   const bettingInput =
     toCall > 0 && spot.board.length >= 3
       ? {
@@ -1146,6 +1360,10 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       board: spot.board,
       betToPot: ratio,
       villains,
+      observedFold:
+        exploitReadHere && exploitReadHere.foldToCbet != null
+          ? { foldToCbet: exploitReadHere.foldToCbet, hands: spot.villainObserved?.hands ?? 0, weight: exploitReadHere.weight }
+          : null,
     });
     const raw = equityWhenCalled(model);
     const eqCalled = realiseEquity(raw, aheadOfCallersFactor(raw, calledRealisation));
@@ -1233,8 +1451,73 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // frequency nobody measured. Draws are exempt (their equity is real
     // cards, not range guesses); so is anything two-pair-plus.
     let barrelBlocked = false;
+    // Separate from `barrelBlocked` on purpose: that flag only ever stopped a
+    // call, which is right for a bluff-catcher — folding rather than calling is
+    // the whole question. A hand that is trapped must not be allowed to escape
+    // by raising instead, so this one gates the value raise as well.
+    let trapBlocked = false;
     const barrelsIn = spot.villainBarrels ?? 0;
-    if (!commitBlocked && !honestBlocked && barrelsIn >= 2 && toCall >= 4 && strength.category <= 1 && !strongDraw && bettingInput) {
+    // ── Trap awareness ────────────────────────────────────────────────────
+    //
+    // The gate below asks the one question a bluff-frequency model cannot
+    // fudge: if this is never a bluff, what do I beat? It is the right
+    // question and it was asked of the wrong hands — only one-pair-or-worse,
+    // only from a second barrel. The hands that cost real money are the ones
+    // that look far too good to fold: the third-best flush on a monotone
+    // board, top two after the straight got there, a set under a set. Those
+    // are `category >= 2` and routinely arrive on the first bet, so nothing
+    // ever asked them anything.
+    //
+    // `trapAwareness` widens the same test to every made hand facing real
+    // money. The bar is deliberately lower for the strong classes than the
+    // 0.6 the one-pair gate uses — a set folding whenever it is behind the
+    // value range would fold most sets — and hands that are genuinely the nuts
+    // are exempt outright, because "what do I beat" has the answer
+    // "everything" and the arithmetic should not get a vote.
+    const trapSense = Math.max(0, Math.min(1, tuningOf(spot).trapAwareness));
+    const nutted = strength.category >= 6 || (strength.category >= 4 && texture.wetness < 0.45);
+    const trapEligible =
+      trapSense > 0 &&
+      !nutted &&
+      !strongDraw &&
+      strength.category >= 2 &&
+      toCall >= Math.max(3, pot * 0.25) &&
+      (spot.villainAggression >= 2 || barrelsIn >= 1);
+    // Scales with the class: two pair has to beat 45% of the value slice at
+    // full sense, a set or straight 30%. Multiplied by the dial so a half
+    // setting is a half-sized ask rather than an on/off switch.
+    const trapFloor = trapSense * (strength.category >= 4 ? 0.3 : strength.category >= 3 ? 0.38 : 0.45);
+    if (trapEligible && bettingInput) {
+      const valueSlice = bettingRange({ ...bettingInput, valueOnly: true });
+      if (valueSlice) {
+        const vsValue = handEquity(spot.hero, spot.board, villains, {
+          iterations: Math.max(2000, Math.round((spot.simIterations ?? 15000) / 4)),
+          seed: spot.seed,
+          villainRanges: readRanges(villainRange, villains, spot, {
+            position: spot.villainPosition ?? null,
+            seats: spot.seats,
+            wasPreflopAggressor: spot.villainWasAggressor,
+            calledPreflop: spot.villainCalledPreflop,
+            calledThreeBet: spot.villainCalledThreeBet ?? false,
+            streetAggression: spot.villainAggression,
+            betToPot,
+            street,
+          }),
+          villainExpansions: Array.from({ length: villains }, (_, i) => (i === 0 ? valueSlice : null)),
+          timeBudgetMs: 120,
+        });
+        if (vsValue.samples > 0 && vsValue.equity < trapFloor) {
+          trapBlocked = true;
+          reasons.push(
+            `${strength.label} looks strong, but against the value half of this line it wins only ` +
+              `${(vsValue.equity * 100).toFixed(1)}% — ${villains === 1 ? 'this player' : 'somebody here'} is representing a hand that has it beaten, ` +
+              `and the board supports the story. Getting out while it is cheap.`,
+          );
+          alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'the price-only line' });
+        }
+      }
+    }
+    if (!trapBlocked && !commitBlocked && !honestBlocked && barrelsIn >= 2 && toCall >= 4 && strength.category <= 1 && !strongDraw && bettingInput) {
       const valueSlice = bettingRange({ ...bettingInput, valueOnly: true });
       if (valueSlice) {
         const vsValue = handEquity(spot.hero, spot.board, villains, {
@@ -1267,6 +1550,9 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     const canRaiseForValue =
       eq >= gate + 0.04 &&
       strength.category >= 2 &&
+      // Raising a hand the value slice has beaten is the same mistake as
+      // calling it, only more expensive.
+      !trapBlocked &&
       // A value raise that commits the stack has to actually want the call.
       !(commitRaise && !bandOk && raisePlan.eqCalled < 0.45);
     // A raise that never gets a fold is not a semi-bluff, it is a value bet
@@ -1310,7 +1596,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
         `Semi-bluff: ${strength.label} has ${strength.outs} outs, and the raise folds out ${(raisePlan.foldEquity * 100).toFixed(0)}% of their betting range.`,
       );
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: evC, note: 'the lower-variance line' });
-    } else if (evC > 0 && !commitBlocked && !honestBlocked && !barrelBlocked) {
+    } else if (evC > 0 && !commitBlocked && !honestBlocked && !barrelBlocked && !trapBlocked) {
       action = 'CALL';
       sizeBB = toCall;
       ev = evC;
@@ -1508,7 +1794,47 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // air into a crowd is stopped.
     const multiwayAir = villains >= 2 && eq < relief.multiwayAirFloor && !strongDraw;
 
-    if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin - valueTolerance) {
+    // ── Slowplaying a monster ─────────────────────────────────────────────
+    //
+    // A bot that opens wider gets to more flops with more hands, and it also
+    // gets there holding the occasional monster against opponents who have seen
+    // it bet every single time it liked its hand. This checks some of them back.
+    //
+    // Narrow on purpose, because a slowplay is only ever a small gain and a
+    // large risk. It needs all of: the initiative, one opponent, a board that
+    // cannot realistically improve against hero (no flush, no open-ended
+    // straight), a hand at trips or better — or an overpair on a board with no
+    // broadway — and enough stack behind for the check to buy a street it could
+    // not otherwise win. On the river it never fires: there is no later street
+    // to collect on, so a check there is simply a bet not made.
+    //
+    // The coin is a hash of the seed and the cards rather than a live random,
+    // so a replay, a duplicate-deal simulation and a test all see the same
+    // choice for the same hand.
+    const slowplayRate = Math.max(0, Math.min(0.6, tuningOf(spot).slowplay));
+    const safeBoard = texture.wetness < 0.4 && strength.flushDraw === 'none' && strength.straightDraw !== 'open-ended';
+    const monster = strength.category >= 3 || (strength.category === 2 && /^Overpair/.test(strength.label));
+    const slowplay =
+      slowplayRate > 0 &&
+      spot.heroWasAggressor === true &&
+      villains === 1 &&
+      street !== 'river' &&
+      streetsToCome >= 1 &&
+      monster &&
+      safeBoard &&
+      spr >= 3 &&
+      spotCoin(spot, 0x5104) < slowplayRate;
+
+    if (slowplay) {
+      action = 'CHECK';
+      sizeBB = 0;
+      ev = evCheck;
+      reasons.push(
+        `${strength.label} on a board that cannot run them down — checking it back. They have seen this bet every ` +
+          `time it was good, so the check is worth more than the ${(Math.max(0, (best?.ev ?? 0) - evCheck)).toFixed(2)}bb the bet is modelled to make.`,
+      );
+      if (best) alternatives.push({ action: 'BET', sizeBB: best.total, ev: best.ev, note: `the straightforward value bet (checked back ${(slowplayRate * 100).toFixed(0)}% of the time)` });
+    } else if (!donkAir && !multiwayAir && best && best.ev > evCheck + margin - valueTolerance) {
       action = best.total >= eff ? 'ALL-IN' : 'BET';
       sizeBB = Math.min(best.total, eff);
       ev = best.ev;

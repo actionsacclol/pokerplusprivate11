@@ -3,6 +3,8 @@
 //   node scripts/sim.mjs                                   # 2,000 hands, 6-max, 0.01/0.02, balanced
 //   node scripts/sim.mjs --hands 5000 --stake 0.05/0.1 --seats 6 --style balanced
 //   node scripts/sim.mjs --vs-style aggressive              # duplicate deals: balanced vs aggressive
+//   node scripts/sim.mjs --profile wander --vs-profile balanced   # named profiles, duplicate deals
+//   node scripts/sim.mjs --rake 0                          # the same bot at a rake-free table
 //   node scripts/sim.mjs --bluff 0 --vs-bluff 5             # duplicate deals: dial off vs level 5
 //   node scripts/sim.mjs --validate --hands 5000            # side by side with the fleet's measured table
 //   node scripts/sim.mjs --bankroll --bankroll-bb 2000 --sessions 100 --session-hands 300 --stoploss 100 --stopwin 200
@@ -41,17 +43,84 @@ const seed = num('seed', 1);
 const iters = num('iters', 3000);
 const buyIn = num('buyin', 100);
 const stacks = String(flag('stacks', 'pool'));
-const hero = heroConfig(String(flag('style', 'balanced')), flag('bluff', null), flag('iso', null), 'A');
+const profileFlag = flag('profile', null);
+const vsProfile = flag('vs-profile', null);
+const hero = heroConfig(String(flag('style', 'balanced')), flag('bluff', null), flag('iso', null), 'A', profileFlag);
 const vsStyle = flag('vs-style', null);
 const vsBluff = flag('vs-bluff', null);
 const vsIso = flag('vs-iso', null);
 const heroB =
-  vsStyle !== null || vsBluff !== null || vsIso !== null
-    ? heroConfig(String(vsStyle ?? flag('style', 'balanced')), vsBluff ?? flag('bluff', null), vsIso ?? flag('iso', null), 'B')
+  vsStyle !== null || vsBluff !== null || vsIso !== null || vsProfile !== null || flag('vs-tuning', null) !== null
+    ? heroConfig(
+        String(vsStyle ?? flag('style', 'balanced')),
+        vsBluff ?? flag('bluff', null),
+        vsIso ?? flag('iso', null),
+        'B',
+        vsProfile,
+      )
     : undefined;
 
-function heroConfig(style, bluff, iso, label) {
+function heroConfig(style, bluff, iso, label, profileId) {
   const cfg = { label, style, simIterations: iters };
+  // A named profile supplies every number at once, including the behavioural
+  // knobs a `--style` name knows nothing about. Looked up rather than copied,
+  // so the CLI can never drift from what the app actually plays.
+  // An ad-hoc tuning, for ablations: which of a profile's knobs is actually
+  // doing the work? `--tuning '{"id":"wander","slowplay":0}'` starts from a
+  // named profile and overrides the named fields.
+  const rawTuning = flag(label === 'A' ? 'tuning' : 'vs-tuning', null);
+  if (rawTuning !== null && rawTuning !== undefined && rawTuning !== true) {
+    const over = JSON.parse(String(rawTuning));
+    const from = sim.BUILT_IN_PROFILES.find((x) => x.id === (over.id ?? 'balanced'));
+    if (!from) {
+      console.error(`Unknown base profile "${over.id}".`);
+      process.exit(1);
+    }
+    const { id, ...knobs } = over;
+    cfg.style = 'balanced';
+    cfg.tuning = {
+      openShift: from.openShift,
+      valueGate: from.valueGate,
+      betMargin: from.betMargin,
+      villainTightness: from.villainTightness,
+      isoBase: from.isoBase ?? sim.DEFAULT_ISO_BASE,
+      blindDefence: from.blindDefence ?? 0,
+      raiseSizeSense: from.raiseSizeSense ?? 0,
+      slowplay: from.slowplay ?? 0,
+      trapAwareness: from.trapAwareness ?? 0,
+      exploit: from.exploit ?? 0,
+      ...knobs,
+    };
+    cfg.label = `${label}:${over.id ?? 'balanced'}${Object.keys(knobs).length ? `[${Object.entries(knobs).map(([k, v]) => `${k}=${v}`).join(',')}]` : ''}`;
+    return cfg;
+  }
+  if (profileId !== null && profileId !== undefined && profileId !== true) {
+    const want = String(profileId).toLowerCase();
+    const p = sim.BUILT_IN_PROFILES.find((x) => x.id === want);
+    if (!p) {
+      console.error(`Unknown profile "${profileId}". Known: ${sim.BUILT_IN_PROFILES.map((x) => x.id).join(', ')}`);
+      process.exit(1);
+    }
+    cfg.label = `${label}:${p.id}`;
+    cfg.style = 'balanced';
+    cfg.tuning = {
+      openShift: p.openShift,
+      valueGate: p.valueGate,
+      betMargin: p.betMargin,
+      villainTightness: p.villainTightness,
+      isoBase: p.isoBase ?? sim.DEFAULT_ISO_BASE,
+      blindDefence: p.blindDefence ?? 0,
+      raiseSizeSense: p.raiseSizeSense ?? 0,
+      slowplay: p.slowplay ?? 0,
+      trapAwareness: p.trapAwareness ?? 0,
+      exploit: p.exploit ?? 0,
+    };
+    if (bluff !== null && bluff !== undefined && bluff !== true) {
+      const level = Number(bluff);
+      cfg.bluff = { enabled: level > 0, level: Math.max(1, Math.min(10, level || 1)) };
+    }
+    return cfg;
+  }
   if (bluff !== null && bluff !== undefined && bluff !== true) {
     const level = Number(bluff);
     cfg.bluff = { enabled: level > 0, level: Math.max(1, Math.min(10, level || 1)) };
@@ -72,10 +141,27 @@ const pad = (s, w) => String(s).padStart(w);
 const padE = (s, w) => String(s).padEnd(w);
 
 let lastTick = 0;
+// The house's cut, so the question "how much of this bot's edge does the rake
+// take" can be asked directly instead of inferred. `--rake 0` plays the same
+// strategy at a rake-free table; `--rake 5` sets 5% capped at the default;
+// `--rake 5/20` sets 5% capped at 20bb. Omitted means the measured structure.
+const rakeFlag = flag('rake', null);
+const rakeRule = (() => {
+  if (rakeFlag === null || rakeFlag === undefined || rakeFlag === true) return undefined;
+  const [pct, cap] = String(rakeFlag).split('/');
+  const percent = Number(pct) / 100;
+  if (!Number.isFinite(percent) || percent < 0 || percent > 0.2) {
+    console.error(`--rake takes a percentage 0-20, optionally "pct/capBB". Got "${rakeFlag}".`);
+    process.exit(1);
+  }
+  return { percent, capBB: cap === undefined ? 30 : Number(cap), noFlopNoDrop: true };
+})();
+
 const cfg = {
   hands,
   seats,
   stake,
+  ...(rakeRule ? { rake: rakeRule } : {}),
   hero,
   heroB,
   buyInBB: buyIn,

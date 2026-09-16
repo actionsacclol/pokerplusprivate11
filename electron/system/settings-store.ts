@@ -24,6 +24,7 @@ import {
   type HumanizeSettings,
   type MixSettings,
 } from '@shared/types';
+import { DEFAULT_ISO_BASE } from '@shared/poker/decision';
 import { resolveClientContext } from './identity';
 import { logger } from './logger';
 
@@ -276,6 +277,16 @@ function mergeProfiles(loaded: unknown): StrategyProfile[] {
       valueGate: num(p.valueGate, 0.61, L.valueGate.min, L.valueGate.max),
       betMargin: num(p.betMargin, 0.03, L.betMargin.min, L.betMargin.max),
       villainTightness: num(p.villainTightness, 1, L.villainTightness.min, L.villainTightness.max),
+      // `isoBase` was added as a knob and never added here, so a user profile
+      // that set it lost the setting on the next load and silently reverted to
+      // 2.5. The behavioural knobs go in at the same time so they cannot
+      // repeat it.
+      isoBase: num(p.isoBase, DEFAULT_ISO_BASE, L.isoBase.min, L.isoBase.max),
+      blindDefence: Math.round(num(p.blindDefence, 0, L.blindDefence.min, L.blindDefence.max)),
+      raiseSizeSense: num(p.raiseSizeSense, 0, L.raiseSizeSense.min, L.raiseSizeSense.max),
+      slowplay: num(p.slowplay, 0, L.slowplay.min, L.slowplay.max),
+      trapAwareness: num(p.trapAwareness, 0, L.trapAwareness.min, L.trapAwareness.max),
+      exploit: num(p.exploit, 0, L.exploit.min, L.exploit.max),
     });
     if (out.length >= 50) break;
   }

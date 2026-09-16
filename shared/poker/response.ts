@@ -59,6 +59,21 @@ export interface ResponseInput {
   /** Bet size as a fraction of the pot *before* the bet went in. */
   betToPot: number;
   villains: number;
+  /**
+   * What this specific opponent has actually been measured to do when bet at,
+   * and how hard to believe it.
+   *
+   * `foldToCbet` is their measured fold-to-continuation-bet, `hands` the sample
+   * behind it, and `weight` how far to move (0 leaves the model exactly as it
+   * was). Absent means "no read", which is every existing caller and every test.
+   *
+   * This is the first opponent-specific number that reaches a decision rather
+   * than a range. The model below derives fold equity from the board and the
+   * chart — an honest estimate of what an average opponent folds — and against
+   * a pool whose fold-to-c-bet spans 37.5% to 62.5% the average is the one
+   * player nobody is.
+   */
+  observedFold?: { foldToCbet: number; hands: number; weight: number } | null;
 }
 
 /**
@@ -441,7 +456,26 @@ export function modelResponse(input: ResponseInput): ContinueModel {
   }
 
   const continueFraction = continuingWeight / expanded.totalWeight;
-  const foldEquityOne = Math.max(0, Math.min(0.95, 1 - continueFraction));
+  let foldEquityOne = Math.max(0, Math.min(0.95, 1 - continueFraction));
+
+  // The measured player, blended over the modelled average.
+  //
+  // Heads-up only, and deliberately: `foldToCbet` is recorded per player facing
+  // a bet, and multiway the question "does the field fold" is not a question
+  // about any one of them. Clamped to a band around the model rather than
+  // replacing it, because a fold-to-c-bet measured over 25 hands is a real
+  // signal and not a precise one, and because the model still knows something
+  // the stat does not: this board, and what villain's range does on it.
+  const of = input.observedFold;
+  if (of && Math.max(1, input.villains) === 1 && of.weight > 0 && Number.isFinite(of.foldToCbet)) {
+    const measured = Math.max(0, Math.min(0.95, of.foldToCbet));
+    const blended = foldEquityOne + (measured - foldEquityOne) * Math.max(0, Math.min(1, of.weight));
+    // At most 20 points either side of the model. A player who has folded to
+    // four of five c-bets is not an 80% folder forever, and a bluffing strategy
+    // built on that number is how a "read" turns into a spew.
+    foldEquityOne = Math.max(foldEquityOne - 0.2, Math.min(foldEquityOne + 0.2, blended));
+    foldEquityOne = Math.max(0, Math.min(0.95, foldEquityOne));
+  }
   // Every villain has to fold for the bet to win the pot outright. They do not
   // fold independently, though — the same board that misses one range tends to
   // miss the others, and a bet that folds the field's marginal hands folds them

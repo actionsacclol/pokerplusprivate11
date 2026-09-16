@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { app } from 'electron';
 import type { AppSettings, AutopilotState, AutopilotStop, AutopilotThought, DomTable } from '@shared/types';
 import { isValidCardSet, parseCards } from '@shared/poker/cards';
-import { tuningFor } from '@shared/poker/profiles';
+import { hashableTuning, tuningFor } from '@shared/poker/profiles';
 import { blindCarryBB, reconcileStack } from '@shared/accounting';
 import { HandHistoryBuilder } from '@shared/handHistory';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
@@ -797,7 +797,7 @@ export async function start(): Promise<StartResult> {
       .update(`${app.getVersion()}
 ${chartFingerprint()}
 bluff:${settings.autopilot.bluff.enabled ? settings.autopilot.bluff.level : 'off'}
-tuning:${JSON.stringify(tuningFor(settings))}
+tuning:${JSON.stringify(hashableTuning(tuningFor(settings)))}
 reads:${settings.useOpponentReads ? 'on' : 'off'}`)
       .digest('hex')
       .slice(0, 16),
@@ -1725,7 +1725,19 @@ async function tick(): Promise<void> {
       street: decision.street,
       hero: hero.cards,
       board: table.board,
-      position: table.heroPosition,
+      // `spot.position`, not `table.heroPosition`: the raw read is what
+      // `resolvePosition` exists to correct, and recording the uncorrected one
+      // meant every export disagreed with the engine that produced it. Measured
+      // on AnteUp7899's 2026-09-14 export, 49 of 180 preflop decisions (27%)
+      // were logged under the wrong seat — the big blind written down as the
+      // small blind, the small blind as the button — because the ring shrinks
+      // as players fold and the seat map is recomputed from what is left.
+      // The engine played them right; only the record was wrong, which is
+      // worse than it sounds: `scripts/replay-sessions.mjs` feeds this field
+      // straight back into `decide()`, so every replay-based verdict was
+      // re-solving a quarter of its corpus from a seat the bot never sat in,
+      // and per-position winrates were a mixture on top of the blind-carry one.
+      position: spot.position,
       seats: spot.seats,
       villains: spot.villains,
       potBB: round2(spot.potBB),
@@ -2841,7 +2853,22 @@ function observedOf(name: string): ObservedVillain | null {
   // `threeBetPct` is null until its own denominator is worth dividing by —
   // facing a 3-bet is rare — and null is passed through unchanged, so a thin
   // sample still falls back to the chart rather than to a fabricated zero.
-  return { hands: view.hands, vpip: view.vpip, pfr: view.pfr, threeBet: view.threeBetPct };
+  //
+  // `foldToCbet` and `wtsd` are the two that finally reach a decision rather
+  // than a range. Everything above them resizes villain's range from their
+  // VPIP, which is measurably inert against a pool whose VPIP quartiles are
+  // 16.7% and 35.7% with the chart in the middle. Response frequencies are
+  // where the variance is, they have been recorded since the stats expanded,
+  // and until now nothing downstream could see them. Each stays null until its
+  // own denominator is worth dividing by, and null falls through to the model.
+  return {
+    hands: view.hands,
+    vpip: view.vpip,
+    pfr: view.pfr,
+    threeBet: view.threeBetPct,
+    foldToCbet: view.foldToCbetPct,
+    wtsd: view.wtsdPct,
+  };
 }
 
 /**

@@ -19,9 +19,10 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, Check, Trash2 } from 'lucide-react';
+import { Copy, Check, Trash2, Eye } from 'lucide-react';
 import { BUILT_IN_PROFILES, PROFILE_LIMITS, type StrategyProfile } from '@shared/types';
 import { DEFAULT_ISO_BASE } from '@shared/poker/decision';
+import { needsOpponentReads } from '@shared/poker/profiles';
 import { Card, GhostButton, Section, TextInput } from './common';
 import { useAppState } from '../state/AppStateProvider';
 import { useToast } from '../state/ToastProvider';
@@ -70,6 +71,7 @@ const KNOBS = [
   },
   {
     key: 'isoBase' as const,
+    absent: DEFAULT_ISO_BASE,
     label: 'Isolation raise size',
     limits: PROFILE_LIMITS.isoBase,
     atMin: 'Small — more limpers come along',
@@ -77,6 +79,66 @@ const KNOBS = [
     describe: (v: number) =>
       `raises limpers to ${v}bb plus one per limper` +
       (v <= 2.5 ? ' — the measured default' : ` — about ${Math.round(100 * (1 / (1 + Math.exp(-(3.4206 - 0.5633 * (v + 1))))))}% of limpers call one limper deep`),
+  },
+  {
+    key: 'blindDefence' as const,
+    absent: 0,
+    label: 'Blind defence',
+    limits: PROFILE_LIMITS.blindDefence,
+    atMin: 'The historical range — the same defence at every table size',
+    atMax: 'Much wider, and wider again short-handed',
+    describe: (v: number) =>
+      v <= 0
+        ? 'defends the blinds with one fixed range, whatever the table'
+        : `defends ${v} step${v === 1 ? '' : 's'} wider, plus one more step at four seats or fewer`,
+  },
+  {
+    key: 'raiseSizeSense' as const,
+    absent: 0,
+    label: 'Raise-size sense',
+    limits: PROFILE_LIMITS.raiseSizeSense,
+    atMin: 'Ignores the size — a 5bb open is met like a 2.5bb one',
+    atMax: 'Flats far less against a big open',
+    describe: (v: number) =>
+      v <= 0
+        ? 'the flatting range is the same against any open size'
+        : `against a 5bb open the flatting range shrinks to ${Math.max(0, Math.round((1 - v) * 100))}% of its width`,
+  },
+  {
+    key: 'slowplay' as const,
+    absent: 0,
+    label: 'Slowplay',
+    limits: PROFILE_LIMITS.slowplay,
+    atMin: 'Never — every strong hand bets',
+    atMax: 'Often checks a monster back',
+    describe: (v: number) =>
+      v <= 0
+        ? 'always bets a hand worth betting'
+        : `checks back ${(v * 100).toFixed(0)}% of monsters heads-up on a board that cannot run them down`,
+  },
+  {
+    key: 'trapAwareness' as const,
+    absent: 0,
+    label: 'Trap awareness',
+    limits: PROFILE_LIMITS.trapAwareness,
+    atMin: 'Only bluff-catchers are asked what they beat',
+    atMax: 'Every strong hand is asked what it beats',
+    describe: (v: number) =>
+      v <= 0
+        ? 'strong hands continue on price alone'
+        : `folds two-pair-and-better that beats under ${(v * 45).toFixed(0)}% of the value half of a big line`,
+  },
+  {
+    key: 'exploit' as const,
+    absent: 0,
+    label: 'Play the player',
+    limits: PROFILE_LIMITS.exploit,
+    atMin: 'Everyone is the average opponent',
+    atMax: 'Bluff the folders, not the callers',
+    describe: (v: number) =>
+      v <= 0
+        ? 'plays the same way against everybody'
+        : `moves fold equity up to ${(v * 20).toFixed(0)} points toward their measured fold-to-c-bet, heads-up — needs "Use opponent reads" on`,
   },
   {
     key: 'villainTightness' as const,
@@ -216,10 +278,37 @@ export function StrategyPanel() {
               )}
             >
               {p.name}
+              {needsOpponentReads(p) && !settings.useOpponentReads && (
+                <span className="ml-1.5 text-amber-300" title="Needs opponent reads, which are off">
+                  ⚠
+                </span>
+              )}
               {activeId === p.id && <span className="ml-1.5 text-emerald-300">● live</span>}
             </button>
           ))}
         </Card>
+
+        {/*
+          Reads off is the right default — the record-only rule every measured
+          session depends on — so this warns rather than flipping it. What it
+          will not do is let the picker go on saying "Predator" while the engine
+          plays plain Balanced, which is what happened before: `exploitRead`
+          returns null with reads off, so the dial is inert, not merely weaker.
+        */}
+        {needsOpponentReads(selected) && !settings.useOpponentReads && (
+          <Card className="flex flex-wrap items-center justify-between gap-3 border-amber-400/30 bg-amber-400/[0.07]">
+            <div className="text-xs text-amber-100/90">
+              <span className="font-semibold">{selected.name} is not playing as itself.</span>{' '}
+              Its &ldquo;Play the player&rdquo; dial reads each villain&rsquo;s measured fold-to-c-bet, and
+              &ldquo;Use opponent reads&rdquo; is off — so that dial does nothing at all and you are getting
+              the rest of the profile only.
+            </div>
+            <GhostButton onClick={() => void saveSettings({ useOpponentReads: true })}>
+              <Eye className="h-4 w-4" />
+              Turn reads on
+            </GhostButton>
+          </Card>
+        )}
 
         <Card className="grid gap-5">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -262,11 +351,13 @@ export function StrategyPanel() {
           </div>
 
           {KNOBS.map((k) => {
-            // `isoBase` is optional on the saved profile: every profile written
-            // before the knob existed has none, and absent means the historical
-            // size. Falling back here keeps those profiles rendering — and
-            // playing — exactly as they always did.
-            const v = selected[k.key] ?? DEFAULT_ISO_BASE;
+            // Every knob added after the first release is optional on the saved
+            // profile, and each has its own meaning for "absent": `isoBase`
+            // falls back to the historical size, the behavioural knobs to off.
+            // A single shared fallback got this wrong the moment there was more
+            // than one optional knob — it would have drawn a brand-new profile
+            // as slowplaying 250% of the time.
+            const v: number = selected[k.key] ?? ('absent' in k ? (k.absent as number) : 0);
             return (
               <div key={k.key}>
                 <div className="flex items-baseline justify-between gap-3">

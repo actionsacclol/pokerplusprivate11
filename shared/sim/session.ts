@@ -299,6 +299,14 @@ export class Simulation {
   readonly cfg: SimConfig;
   private readonly fixedSeats: number | null;
   private readonly churn: number;
+  /**
+   * What hero has seen of each seat so far, keyed by name and accumulated as
+   * the session runs — so a read only exists once enough hands have gone by,
+   * and a churned-in replacement starts from nothing exactly as it would at a
+   * real table. The frequencies are villain's true ones; see `HeroConfig.reads`
+   * for why that is optimistic and by how much.
+   */
+  private readonly reads = new Map<string, { hands: number; vpip: number | null; pfr: number | null; foldToCbet: number | null }>();
   private readonly tableRng: ReturnType<typeof makeRng>;
   private readonly seatRng: ReturnType<typeof makeRng>;
   private table: VillainProfile[];
@@ -328,10 +336,13 @@ export class Simulation {
     // is a real question, and answering it needs one hero that knows about the
     // house and one that does not, both sat at the same raked table.
     const rake = cfg.rake ?? MEASURED_RAKE;
-    this.heroA = makeHeroActor({ rake, ...cfg.hero }, hashSeed(cfg.seed, 11));
+    // Both heroes share one reads map: they play the same deals against the
+    // same table, so giving them different histories of it would make the
+    // duplicate comparison a comparison of two different opponents.
+    this.heroA = makeHeroActor({ rake, reads: this.reads, ...cfg.hero }, hashSeed(cfg.seed, 11));
     // The B hero gets the same engine seeds: equity sampling noise must not be
     // the thing that separates two strategies on a duplicate deal.
-    this.heroB = cfg.heroB ? makeHeroActor({ rake, ...cfg.heroB }, hashSeed(cfg.seed, 11)) : null;
+    this.heroB = cfg.heroB ? makeHeroActor({ rake, reads: this.reads, ...cfg.heroB }, hashSeed(cfg.seed, 11)) : null;
   }
 
   get done(): number {
@@ -350,10 +361,26 @@ export class Simulation {
       const i = this.i;
       if (i > 0 && i % this.churn === 0) {
         const seat = Math.floor(this.tableRng() * this.table.length);
+        // Forget the player who is leaving. Names repeat across the pool, and a
+        // replacement inheriting the last occupant's sample would hand hero a
+        // solid read on somebody it has never seen.
+        this.reads.delete(this.table[seat].name);
         this.table = this.table.map((p, k) => (k === seat ? samplePopulation(cfg.stake, 1, this.tableRng)[0] : p));
       }
       const n = this.fixedSeats ?? sampleSeats(this.seatRng);
       const deal = setupDeal(cfg, i, this.table, n);
+      // One more hand of history on every seat that was dealt in. Counted
+      // before the hand is played, so the read in force is the read hero had
+      // when the cards came out.
+      for (const p of deal.profiles) {
+        const prev = this.reads.get(p.name);
+        this.reads.set(p.name, {
+          hands: (prev?.hands ?? 0) + 1,
+          vpip: p.vpip,
+          pfr: p.pfr,
+          foldToCbet: p.foldToCbet,
+        });
+      }
       const a = playOne(cfg, i, deal, this.heroA);
       this.decisions += a.trail.length;
       this.hands.push(a);
