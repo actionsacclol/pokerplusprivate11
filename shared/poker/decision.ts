@@ -116,6 +116,20 @@ export interface Spot {
    * having. Absent means fall back to the positional chart.
    */
   villainObserved?: ObservedVillain | null;
+  /**
+   * The seats still to act preflop, as the book has measured them: how many
+   * carry a usable read and their mean VPIP. Null when reads are off or fewer
+   * than two of them are readable.
+   *
+   * Exists because an open's value is mostly whether it wins the blinds, and
+   * that is decided by who is left behind it. On the simulator's measured
+   * pool split by looseness, the same Aggressive opens made +33 bb/100 at
+   * tight tables and -83 at loose ones: take-downs fell from 13.4 to 2.0
+   * bb/100 of all hands, and the raiser then check-folded multiway for -14.
+   * `openRange` already scales with the NUMBER of players behind; this lets
+   * it see what they are.
+   */
+  behindRead?: { players: number; vpip: number } | null;
   facingPreflopRaise: boolean;
   facingThreeBet: boolean;
   /**
@@ -366,6 +380,19 @@ export interface StrategyTuning {
    * exploiting session can never pool with a non-exploiting one.
    */
   exploit: number;
+  /**
+   * How far the open range tightens into a field the book has measured loose,
+   * 0..1. At 1 a field averaging 38% VPIP costs one seat and 50% costs two;
+   * at 0 the read is never consulted. See `Spot.behindRead`.
+   *
+   * Ships at 0. Paired against itself off on 40,000 deals it measured 0.0
+   * +-2.5 at a loose pool and -1.1 +-1.5 at the mixed one: it does what it
+   * says (opens fell three points into loose fields, the give-up bleed
+   * improved 3.3 bb/100) and the simulator's over-generous stack-off payoff
+   * handed the same amount back. That is a wash in the only instrument that
+   * can measure it, so it is a dial for the field to try, not a default.
+   */
+  fieldSense: number;
 }
 
 export function tuningForStyle(style: RiskStyle): StrategyTuning {
@@ -380,6 +407,7 @@ export function tuningForStyle(style: RiskStyle): StrategyTuning {
     slowplay: 0,
     trapAwareness: 0,
     exploit: 0,
+    fieldSense: 0,
   };
 }
 
@@ -600,10 +628,20 @@ const JAM_PREMIUM = parseRange('AA,KK,QQ,AKs,AKo', '4-bet-jam value');
  * ask, plus a margin: a committing decision at exactly breakeven is a leak
  * priced as a coin flip.
  */
-function commitFloor(toCall: number, pot: number, eff: number): number {
+function commitFloor(toCall: number, pot: number, eff: number, foldsRemain = false): number {
   const rest = Math.max(0, eff);
   const breakeven = rest > 0 ? rest / Math.max(0.01, pot + 2 * rest - Math.min(toCall, rest)) : 0;
-  return Math.max(potOdds(toCall, pot) + 0.03, breakeven);
+  const incremental = potOdds(toCall, pot) + 0.03;
+  if (!foldsRemain) return Math.max(incremental, breakeven);
+  // Two cards still to come and money behind: the remaining-stack breakeven
+  // assumes the rest of the stack follows this call, and on the flop it does
+  // not have to. Hero keeps two more decisions, and the option to fold a turn
+  // is worth real money — pricing it at zero is what folded an overpair on
+  // 5c2h8c facing 27.5 into 110.5, a call this engine's own `evC` scored at
+  // +14.07bb, with the note "the incremental price said call; the commitment
+  // said no". Splitting the two is the honest ask while the option exists: at
+  // this SPR the stack follows often, and often is not always.
+  return Math.max(incremental, (incremental + breakeven) / 2);
 }
 
 /**
@@ -628,6 +666,17 @@ function commitBandOk(strength: HandStrength, startEff: number, villains: number
   // Deep: two-pair-plus heads-up, sets-plus multiway. A 100bb+ pot from this
   // pool is two pair or better about half the time it shows down.
   return villains === 1 ? strength.category >= 2 : strength.category >= 3;
+}
+
+/**
+ * How many seats tighter to open into a measured-loose field. See
+ * `Spot.behindRead` for the measurement this answers.
+ */
+export function behindTighten(read: Spot['behindRead'], dial: number): number {
+  const d = dial01(dial);
+  if (d <= 0 || !read || read.players < 2) return 0;
+  const seats = read.vpip >= 0.5 ? 2 : read.vpip >= 0.38 ? 1 : 0;
+  return Math.round(seats * d);
 }
 
 // ── Preflop ───────────────────────────────────────────────────────────────
@@ -759,7 +808,12 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // `commitSize` turning a deep 4-bet into a jam is how AKo once went in
       // for 95.5bb at 194bb deep. Escalation to all-in is for hands that want
       // the call; anything else keeps the ordinary 4-bet size and a decision.
-      if (size >= eff && startEff > 40 && weightOf(JAM_PREMIUM, a, b) < gate) size = target;
+      //
+      // And only heads-up. `JAM_PREMIUM` is a heads-up 4-bet-jam range: AKo is
+      // in it because it is fine getting one caller, not five. With a field
+      // still live the same membership shoved 88bb of an 88bb stack into five
+      // opponents — see the 3-bet branch below, same guard, same reason.
+      if (size >= eff && startEff > 40 && (spot.villains > 1 || weightOf(JAM_PREMIUM, a, b) < gate)) size = target;
       sizeBB = tidyBet(size);
       reasons.push(`${strength.label} is a 4-bet against a 3-bet at this depth.`);
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'flatting keeps their bluffs in' });
@@ -815,8 +869,15 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       const target = clampBet(openTo * (ip ? 4 : 5) + callers * openTo, toCall * 2, eff);
       let size = commitSize(target, eff, pot + target * 2);
       // Same escalation guard as the 4-bet: deep stacks only jam with the
-      // hands that are jamming for value.
-      if (size >= eff && startEff > 40 && weightOf(JAM_PREMIUM, a, b) < gate) size = target;
+      // hands that are jamming for value, and only heads-up.
+      //
+      // Multiway is where this went wrong in the field. From the SB with five
+      // live opponents and 88bb behind, a 42bb 3-bet was escalated to the full
+      // 88bb because `commitSize` measured the 46bb left against a pot its own
+      // `pot + target * 2` argument had inflated. AKo cleared `JAM_PREMIUM`, so
+      // nothing stopped it. The hand was a 68.5bb loss and the biggest single
+      // pot in the round.
+      if (size >= eff && startEff > 40 && (spot.villains > 1 || weightOf(JAM_PREMIUM, a, b) < gate)) size = target;
       sizeBB = tidyBet(size);
       reasons.push(
         `${strength.label} 3-bets here${threeBetW < 0.9 ? ` (a ${(threeBetW * 100).toFixed(0)}% frequency hand — mix in a call sometimes)` : ''}.`,
@@ -847,7 +908,13 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     }
 
   } else {
-    const rfi = openRange(spot.position, spot.seats, tuningOf(spot).openShift);
+    // Open tighter into a field that has been measured loose. Only ever
+    // tightens, only with a real read on at least two of the seats behind, and
+    // in whole seats so it is the same knob `openShift` already is. The
+    // thresholds sit against the pool: median VPIP is 24%, the loose window
+    // the loss was measured on averaged 50%.
+    const looseBehind = behindTighten(spot.behindRead, tuningOf(spot).fieldSense ?? 0);
+    const rfi = openRange(spot.position, spot.seats, tuningOf(spot).openShift + looseBehind);
     chartWeight = weightOf(rfi, a, b);
     chartName = rfi.label;
     // Money in front with nobody raising is a limp, and a limped field is
@@ -869,6 +936,12 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
           ? `${strength.label} raises over the limp${limpers > 1 ? 's' : ''} — ${sizeBB}bb charges every caller instead of inviting the field along.`
           : `${strength.label} is a standard open from ${spot.position} (${(rangePercent(rfi) * 100).toFixed(0)}% range).`,
       );
+      if (looseBehind > 0) {
+        reasons.push(
+          `The ${spot.behindRead!.players} readable players behind average ${(spot.behindRead!.vpip * 100).toFixed(0)}% VPIP, ` +
+            `so this opens ${looseBehind} seat${looseBehind > 1 ? 's' : ''} tighter — a raise here rarely wins the blinds and usually plays multiway.`,
+        );
+      }
       // The chart weight is a frequency, and a hand carried at 0.55 is one the
       // chart folds nearly half the time. Without an alternative on the record
       // the mixing layer has nothing to mix into, so every eligible hand opened
@@ -900,7 +973,11 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
         reasons.push('No raise to you in the big blind — take the free flop.');
       }
     } else {
-      reasons.push(`${strength.label} is not in the ${(rangePercent(rfi) * 100).toFixed(0)}% opening range from ${spot.position}.`);
+      reasons.push(
+        `${strength.label} is not in the ${(rangePercent(rfi) * 100).toFixed(0)}% opening range from ${spot.position}` +
+          (looseBehind > 0 ? ` — tightened ${looseBehind} seat${looseBehind > 1 ? 's' : ''} for the ${(spot.behindRead!.vpip * 100).toFixed(0)}%-VPIP field behind` : '') +
+          '.',
+      );
     }
   }
 
@@ -1074,6 +1151,14 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   // the money says villain has the top of it, so the call is priced against
   // the pool's measured stack-off range instead, and it has to clear the
   // whole-stack price, not the increment's.
+  // What this gate decided on, when it fires. The record has to carry the
+  // numbers the *decision* used, not the ones the chart line used: reported
+  // against the chart's wide range, a correct fold here reads as
+  // "eq=47.7% req=36.6% action=FOLD" — a 48% hand mucking at a 37% price.
+  // That is unreadable in a hand history and it is what has users calling
+  // these folds broken even where the fold is right.
+  let reportedEq: { equity: number; exact: boolean; samples: number } | null = null;
+  let reportedRequired: number | null = null;
   if (action === 'CALL' && commitCall) {
     const floor = commitFloor(toCall, pot, eff);
     const vsValue = handEquity(spot.hero, [], 1, {
@@ -1085,6 +1170,8 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     if (vsValue.equity < floor) {
       action = 'FOLD';
       sizeBB = 0;
+      reportedEq = vsValue;
+      reportedRequired = floor;
       reasons.push(
         `This call puts ${(committed + toCall).toFixed(0)}bb of a ${startEff.toFixed(0)}bb stack in. Money this big from this pool is ${PREFLOP_COMMIT_RANGE.label} — ` +
           `${strength.label} wins ${(vsValue.equity * 100).toFixed(0)}% against that and needs ${(floor * 100).toFixed(0)}%. Folding, whatever the chart said about a smaller pot.`,
@@ -1106,7 +1193,22 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     alternatives.push({ action: 'FOLD', sizeBB: 0, ev: 0 });
   }
 
-  return finish(spot, 'preflop', action, sizeBB, eq, required, ev, strength, villainRange, reasons, alternatives, started, chartName, chartWeight);
+  return finish(
+    spot,
+    'preflop',
+    action,
+    sizeBB,
+    reportedEq ?? eq,
+    reportedRequired ?? required,
+    ev,
+    strength,
+    villainRange,
+    reasons,
+    alternatives,
+    started,
+    chartName,
+    chartWeight,
+  );
 }
 
 // ── Postflop ──────────────────────────────────────────────────────────────
@@ -1413,7 +1515,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // only questions left. A hand outside its band may still continue when it
     // beats even the value range with real room to spare: that is a cooler's
     // price, not a leak's.
-    const commitFloorEq = commitCall ? commitFloor(toCall, pot, eff) : 0;
+    const commitFloorEq = commitCall ? commitFloor(toCall, pot, eff, streetsToCome >= 2 && toCall < eff) : 0;
     const commitBlocked = commitCall && (eq < commitFloorEq || (!bandOk && eq < commitFloorEq + 0.05));
 
     // ── Facing a raise, at any size ───────────────────────────────────────

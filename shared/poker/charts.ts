@@ -752,6 +752,10 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
   // raise as far weaker than it is. So a raise is sized by PFR and a call by
   // the gap between the two — the hands they play but do not raise.
   const observed = input.observed;
+  // Set when the width below came from this player's *measured* 3-bet
+  // frequency. The absolute 3-bet cap further down is a statement about the
+  // pool, not about a player we have actually counted — see its comment.
+  let measuredThreeBetWidth: number | null = null;
   // A read never overrides a 3-bet call: VPIP measures how often they play
   // ordinary pots, and no read makes a 30bb flat out of a 60% VPIP wide.
   if (observed && observed.hands >= READ_MIN_HANDS && !input.calledThreeBet) {
@@ -795,6 +799,7 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
         ordering,
         `${(measured * 100).toFixed(0)}% ${what} (${observed.hands} hands)`,
       );
+      if (what === '3-bets') measuredThreeBetWidth = rangePercent(base);
     }
   }
 
@@ -811,7 +816,15 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
   // multiplier only bites where the recorded catastrophes live: the limp-raise
   // to seven times the pot that was priced as a 27% opening range and paid off
   // with 54s. A 3-bet or later is additionally capped at 4% absolute width —
-  // this pool 3-bets 3.35% of the time, and no size makes a pool 3-bettor wide.
+  // the 1,020 measured profiles 3-bet 2.5% hand-weighted (median 2.1%), so 4%
+  // sits around their 75th percentile and no *unknown* seat should read wider.
+  //
+  // But the cap runs after the read blend, and a flat cap there overrides the
+  // one thing that is not a guess. The measured spread is real — p90 is 6.8%
+  // and p99 12.6% — so a player actually counted at 12% was being folded to as
+  // though they held the top 4%, which is the read saying one thing and the
+  // clamp doing another. A counted player gets their own width; everybody else
+  // still gets the pool's.
   if (street === 'preflop' && wasPreflopAggressor && (input.raiseToPot ?? 0) > 0) {
     const rtp = input.raiseToPot as number;
     const m =
@@ -823,7 +836,7 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
             ? 0.55 - (rtp - 2) * 0.3
             : Math.max(0.12, 0.25 - (rtp - 3) * 0.05);
     let width = rangePercent(base) * m;
-    if ((input.raiseNumber ?? 1) >= 2) width = Math.min(width, 0.04);
+    if ((input.raiseNumber ?? 1) >= 2) width = Math.min(width, measuredThreeBetWidth ?? 0.04);
     if (width < rangePercent(base) - 1e-9) {
       const ordering = orderingFor(Math.max(1, seats - 1));
       const label = `${base.label}, sized ×${rtp.toFixed(1)} pot`;

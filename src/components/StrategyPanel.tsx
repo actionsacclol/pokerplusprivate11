@@ -19,10 +19,10 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, Check, Trash2, Eye } from 'lucide-react';
+import { Copy, Check, Trash2, Eye, RotateCcw, Sparkles } from 'lucide-react';
 import { BUILT_IN_PROFILES, PROFILE_LIMITS, type StrategyProfile } from '@shared/types';
 import { DEFAULT_ISO_BASE } from '@shared/poker/decision';
-import { needsOpponentReads } from '@shared/poker/profiles';
+import { needsOpponentReads, profileNotes, RECOMMENDED_PROFILE_ID } from '@shared/poker/profiles';
 import { Card, GhostButton, Section, TextInput } from './common';
 import { useAppState } from '../state/AppStateProvider';
 import { useToast } from '../state/ToastProvider';
@@ -141,6 +141,18 @@ const KNOBS = [
         : `moves fold equity up to ${(v * 20).toFixed(0)} points toward their measured fold-to-c-bet, heads-up — needs "Use opponent reads" on`,
   },
   {
+    key: 'fieldSense' as const,
+    absent: 0,
+    label: 'Field sense',
+    limits: PROFILE_LIMITS.fieldSense,
+    atMin: 'Opens the same range whoever is behind',
+    atMax: 'Opens up to two seats tighter into a loose field',
+    describe: (v: number) =>
+      v <= 0
+        ? 'the open range ignores who is still to act — the measured default'
+        : `into a field measured over 38% VPIP opens ${Math.round(v)} seat${Math.round(v) === 1 ? '' : 's'} tighter, over 50% ${Math.round(2 * v)} — needs "Use opponent reads" on; measured a wash in the simulator, so try it in the field`,
+  },
+  {
     key: 'villainTightness' as const,
     label: 'Trust in their bets',
     limits: PROFILE_LIMITS.villainTightness,
@@ -205,16 +217,19 @@ export function StrategyPanel() {
   const activeId = settings.activeProfileId;
   const selected = draft ?? profiles.find((p) => p.id === activeId) ?? profiles[0];
   const isBuiltIn = Boolean(selected?.builtIn);
+  const recommended = BUILT_IN_PROFILES.find((p) => p.id === RECOMMENDED_PROFILE_ID);
   const dirty =
     selected && !isBuiltIn && JSON.stringify(selected) !== JSON.stringify(profiles.find((p) => p.id === selected.id));
 
   const pick = (p: StrategyProfile): void => setDraft(p);
 
-  const activate = async (id: string): Promise<void> => {
+  const activate = async (id: string, extra: { useOpponentReads?: boolean } = {}): Promise<void> => {
     // `style` rides along because it is still the fallback when no profile
     // matches; leaving it stale would desync the fallback instead of the UI.
     const style = id === 'tight' ? 'conservative' : id === 'aggressive' ? 'aggressive' : 'balanced';
-    await saveSettings({ activeProfileId: id, style });
+    // The recommended path also switches reads on: from 2.6.0 the open range
+    // tightens into a field measured loose, and that needs the book open.
+    await saveSettings({ activeProfileId: id, style, ...extra });
     toast.success('Profile is live.');
   };
 
@@ -244,6 +259,46 @@ export function StrategyPanel() {
       setDraft(res.data.find((p) => p.id === copyOf.id) ?? null);
       toast.success('Copied — this one is yours to edit.');
     } else toast.error(res.message);
+  };
+
+  /**
+   * Put a hand-tuned profile back on the recommended numbers, keeping its name.
+   *
+   * The 2026-09-18 round found nineteen sessions across two users and not one
+   * on default tuning — twenty-odd strategy hashes in a week, several carrying
+   * knobs already measured as losing. Copying a built-in is easy; finding the
+   * way back from a drifted copy was not possible at all without deleting it
+   * and starting again, which also loses the name.
+   *
+   * Every knob is written explicitly, including the optional ones. Spreading
+   * the built-in over the draft would leave a knob the built-in omits sitting
+   * at whatever the user last dragged it to, which is exactly the state this
+   * button exists to clear.
+   */
+  const resetToRecommended = (): void => {
+    if (!selected || isBuiltIn) return;
+    const rec = recommended;
+    if (!rec) return;
+    setDraft({
+      ...selected,
+      openShift: rec.openShift,
+      valueGate: rec.valueGate,
+      betMargin: rec.betMargin,
+      villainTightness: rec.villainTightness,
+      isoBase: rec.isoBase ?? DEFAULT_ISO_BASE,
+      blindDefence: rec.blindDefence ?? 0,
+      raiseSizeSense: rec.raiseSizeSense ?? 0,
+      slowplay: rec.slowplay ?? 0,
+      trapAwareness: rec.trapAwareness ?? 0,
+      exploit: rec.exploit ?? 0,
+      fieldSense: rec.fieldSense ?? 0,
+    });
+    toast.success(`Knobs set to ${rec.name}. Nothing reaches the engine until you save.`);
+  };
+
+  const applyFix = (fix: Partial<StrategyProfile>): void => {
+    if (!selected || isBuiltIn) return;
+    setDraft({ ...selected, ...fix });
   };
 
   const remove = async (): Promise<void> => {
@@ -310,6 +365,56 @@ export function StrategyPanel() {
           </Card>
         )}
 
+        {/*
+          What the measurements say about the profile in front of you.
+          `profileNotes` owns the judgements so the panel and anything else
+          that draws a profile cannot disagree about them; the reads-off case
+          is already covered by the card above, so it is filtered out here
+          rather than said twice.
+        */}
+        {profileNotes(selected, settings)
+          .filter((n) => n.kind !== 'reads-off')
+          .map((note) => (
+            <Card
+              key={note.kind}
+              className={cls(
+                'flex flex-wrap items-center justify-between gap-3',
+                note.level === 'warn'
+                  ? 'border-amber-400/30 bg-amber-400/[0.07]'
+                  : 'border-white/10 bg-white/[0.03]',
+              )}
+            >
+              <div className={cls('text-xs', note.level === 'warn' ? 'text-amber-100/90' : 'text-krypt-muted')}>
+                {note.text}
+              </div>
+              {note.fix && !isBuiltIn && (
+                <GhostButton onClick={() => applyFix(note.fix!)}>{note.fixLabel ?? 'Fix it'}</GhostButton>
+              )}
+            </Card>
+          ))}
+
+        {/*
+          The way back, for the two ways of getting lost: running a hand-tuned
+          profile with no route to a known-good setting (Reset, in the toolbar
+          below), and never having picked one at all. Stated with the number
+          attached, because "recommended" with nothing behind it is how the
+          field ended up on twenty-odd strategy hashes in a week.
+        */}
+        {activeId !== RECOMMENDED_PROFILE_ID && (
+          <Card className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-krypt-muted">
+              <span className="text-white/90">{recommended?.name ?? 'Aggressive'} is the recommended profile.</span> It
+              measured +7.5 ±4.1 bb/100 over Balanced across 40,000 duplicate deals — the only built-in that beat it.
+              That ranks strategies against recorded opponent frequencies; it is not a promised winrate.
+              {!isBuiltIn && ' To keep your own profile but put its dials back there, use Reset.'}
+            </div>
+            <GhostButton onClick={() => void activate(RECOMMENDED_PROFILE_ID, { useOpponentReads: true })}>
+              <Sparkles className="h-4 w-4" />
+              Use it
+            </GhostButton>
+          </Card>
+        )}
+
         <Card className="grid gap-5">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             {isBuiltIn ? (
@@ -333,6 +438,10 @@ export function StrategyPanel() {
               </GhostButton>
               {!isBuiltIn && (
                 <>
+                  <GhostButton onClick={resetToRecommended}>
+                    <RotateCcw className="h-4 w-4" />
+                    Reset
+                  </GhostButton>
                   <GhostButton onClick={() => void save()} disabled={!dirty}>
                     Save
                   </GhostButton>

@@ -636,6 +636,18 @@ function buildSpot(read: TableRead, settings: AppSettings, seats: number, dom: D
     // The same read the autopilot uses. Assistant mode advises rather than
     // acts, but it should advise on the opponent actually sitting there.
     villainObserved: settings.useOpponentReads && focus?.name ? observedOf(focus.name) : null,
+    // The field still to act when hero is first in: every dealt-in seat that
+    // has not folded, less hero. Only meaningful before anybody has raised,
+    // which is the only place the engine reads it.
+    behindRead: (() => {
+      if (!settings.useOpponentReads || board.length > 0 || toCallBB > 1.05) return null;
+      const xs = dom.seats
+        .filter((s) => s.dealtIn && !s.folded && !s.hero && s.name)
+        .map((s) => observedOf(s.name as string))
+        .filter((r): r is ObservedVillain => !!r && r.hands >= 40 && r.vpip !== null);
+      if (xs.length < 2) return null;
+      return { players: xs.length, vpip: xs.reduce((a, r) => a + (r.vpip as number), 0) / xs.length };
+    })(),
     facingPreflopRaise,
     facingThreeBet: context.facingThreeBet || (street === 'preflop' && raisedOnHero),
     style: settings.style,

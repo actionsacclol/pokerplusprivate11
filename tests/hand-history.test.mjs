@@ -122,3 +122,48 @@ test('flush closes an open hand at the stop', () => {
   assert.equal(out[0].closedBy, 'flush');
   assert.equal(hh.flush(3000).length, 0);
 });
+
+
+// ── Time since the previous action ────────────────────────────────────────
+//
+// `thinkMs` was null on all 102,205 acts across the 2026-09-18 corpus: the
+// seat's on-the-clock marker never matched the client, so the clock was
+// never seen. `sinceLastMs` needs no marker — the builder already knows when
+// it saw each action — and it is the signal that separates humans from
+// machines. It is measured from the deal for the first action, from the
+// previous observed action after that, and is null on inferred `order`
+// checks, whose moment is unknown by construction.
+
+test('every observed action carries the time since the previous one', () => {
+  const hh = new HandHistoryBuilder();
+  const blinds = { 1: { betBB: 0.5, betSource: 'nearest', stackBB: 99.5 }, 2: { betBB: 1, betSource: 'nearest', stackBB: 99 } };
+  let out = hh.feed(read(1000, threeHanded(blinds), { potBB: 1.5 }));
+  assert.ok(out.filter((e) => e.kind === 'act').every((e) => e.action === 'POST' && e.sinceLastMs === null), 'posts at the deal carry no timing');
+  // Hero raises 2.4s after the deal — with no clock ever seen on the seat.
+  out = hh.feed(read(3400, threeHanded({ ...blinds, 0: { betBB: 3, betSource: 'nearest', stackBB: 97 } }), { potBB: 4.5 }));
+  assert.deepEqual(acts(out), ['0:RAISE3']);
+  assert.equal(out[0].thinkMs, null, 'the clock was never seen, so thinkMs stays honest');
+  assert.equal(out[0].sinceLastMs, 2400, 'measured from the deal');
+  // Small blind folds and big blind calls in one read 1.1s later: the first
+  // action seen gets the gap, the second was seen in the same instant.
+  out = hh.feed(read(4500, threeHanded({ 0: { betBB: 3, betSource: 'nearest', stackBB: 97 }, 1: { betBB: 0.5, betSource: 'nearest', stackBB: 99.5, folded: true }, 2: { betBB: 3, betSource: 'nearest', stackBB: 97 } }), { potBB: 6.5 }));
+  assert.deepEqual(acts(out), ['1:FOLD', '2:CALL2']);
+  assert.equal(out[0].sinceLastMs, 1100);
+  assert.equal(out[1].sinceLastMs, 0);
+});
+
+test('an inferred check has no timing of its own', () => {
+  const hh = new HandHistoryBuilder();
+  const blinds = { 1: { betBB: 0.5, betSource: 'nearest', stackBB: 99.5 }, 2: { betBB: 1, betSource: 'nearest', stackBB: 99 } };
+  hh.feed(read(1000, threeHanded(blinds), { potBB: 1.5 }));
+  hh.feed(read(2000, threeHanded({ ...blinds, 0: { betBB: 1, betSource: 'nearest', stackBB: 99 } }), { potBB: 2.5 }));
+  hh.feed(read(3000, threeHanded({ 0: { betBB: 1, betSource: 'nearest', stackBB: 99 }, 1: { betBB: 1, betSource: 'nearest', stackBB: 99 }, 2: { betBB: 1, betSource: 'nearest', stackBB: 99 } }), { potBB: 3 }));
+  // Flop. Hero (button, last to act) bets — the two seats before it must have checked.
+  const flop = { board: ['Ah', '7d', '2c'], potBB: 3 };
+  const out = hh.feed(read(9000, threeHanded({ 0: { betBB: 2, betSource: 'nearest', stackBB: 97 }, 1: { stackBB: 99 }, 2: { stackBB: 99 } }), { ...flop, potBB: 5 }));
+  const inferred = out.filter((e) => e.kind === 'act' && e.via === 'order');
+  assert.ok(inferred.length >= 1, 'the passed-over seats are inferred to have checked');
+  assert.ok(inferred.every((e) => e.sinceLastMs === null), 'and carry no timing');
+  const bet = out.find((e) => e.kind === 'act' && e.action === 'BET');
+  assert.ok(bet && bet.sinceLastMs > 0, 'the observed bet does');
+});

@@ -112,8 +112,33 @@ function fill(p: PoolProfile, means: Record<Field, number>, name: string): Villa
  * Seat `n` villains at a table of the given stake, sampled with replacement
  * from the measured population. Deterministic in `rng`.
  */
-export function samplePopulation(stake: string, n: number, rng: Rng): VillainProfile[] {
+export interface PoolFilter {
+  /** Keep only profiles whose VPIP is at least this. */
+  vpipMin?: number;
+  /** Keep only profiles whose VPIP is below this. */
+  vpipMax?: number;
+}
+
+/**
+ * The stake's profiles, optionally windowed by VPIP.
+ *
+ * For asking the question the fleet data cannot: does the bot beat a LOOSE
+ * table, or only a tight one? Field CIs on that cut are +-130 bb/100, so the
+ * sim is the only instrument that can resolve it. Falls back to the whole
+ * pool when the window leaves fewer than ten players, because a table sampled
+ * from three profiles is a table of clones and says nothing about a pool.
+ */
+export function filteredProfiles(stake: string, filter?: PoolFilter): PoolProfile[] {
   const ps = profilesFor(stake);
+  if (!filter) return ps;
+  const lo = filter.vpipMin ?? -Infinity;
+  const hi = filter.vpipMax ?? Infinity;
+  const kept = ps.filter((p) => (p.vpip as number) >= lo && (p.vpip as number) < hi);
+  return kept.length >= 10 ? kept : ps;
+}
+
+export function samplePopulation(stake: string, n: number, rng: Rng, filter?: PoolFilter): VillainProfile[] {
+  const ps = filteredProfiles(stake, filter);
   const means = stakeMeans(stake);
   const out: VillainProfile[] = [];
   for (let i = 0; i < n; i++) {

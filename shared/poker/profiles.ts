@@ -52,6 +52,7 @@ export function tuningFor(settings: AppSettings): StrategyTuning {
     slowplay: p.slowplay ?? 0,
     trapAwareness: p.trapAwareness ?? 0,
     exploit: p.exploit ?? 0,
+    fieldSense: p.fieldSense ?? 0,
   };
 }
 
@@ -86,6 +87,7 @@ export function hashableTuning(t: StrategyTuning): Record<string, number> {
   if (t.slowplay) out.slowplay = t.slowplay;
   if (t.trapAwareness) out.trapAwareness = t.trapAwareness;
   if (t.exploit) out.exploit = t.exploit;
+  if (t.fieldSense) out.fieldSense = t.fieldSense;
   return out;
 }
 
@@ -121,4 +123,90 @@ export function profileNeedingReads(settings: AppSettings): StrategyProfile | nu
   if (settings.useOpponentReads) return null;
   const p = activeProfile(settings);
   return p && needsOpponentReads(p) ? p : null;
+}
+
+/**
+ * The profile to put in front of somebody who has not chosen for themselves.
+ *
+ * Measured, not preferred. Paired against Balanced on the 1,020-profile pool,
+ * 40,000 duplicate deals at seed 3, the five built-ins rank:
+ *
+ *   Aggressive  +7.5 +-4.1 bb/100 over Balanced   RESOLVED
+ *   Wander      -2.2 +-5.8                        unresolved
+ *   Tight       -6.9 +-5.7                        RESOLVED, worse
+ *   Anchor      -7.8 +-6.6                        RESOLVED, worse
+ *
+ * The usual caveat from research/simulator.md applies with full force: the
+ * villains are their recorded frequencies and nothing more, so this ranks
+ * strategies against each other and promises nobody a winrate. What it is good
+ * enough for is the question this constant answers — of the five things a user
+ * can pick with one click, which one should be the click.
+ *
+ * `DEFAULT_SETTINGS.activeProfileId` is deliberately NOT changed to match.
+ * Moving it would re-cohort every install that has never touched the panel and
+ * cost the fleet its Balanced baseline, for a profile the field has never
+ * tested. This is a recommendation the user accepts, not a default that moves
+ * under them.
+ */
+export const RECOMMENDED_PROFILE_ID = 'aggressive';
+
+/** One thing worth telling the user about the profile they are running. */
+export interface ProfileNote {
+  /** Stable id, so a surface that already says one of these can drop it. */
+  kind: 'trap-awareness' | 'reads-off' | 'exploit-idle';
+  /** `warn` is a measured problem; `info` is a suggestion they may ignore. */
+  level: 'warn' | 'info';
+  text: string;
+  /** The knobs to write over this profile's, when the note can be acted on. */
+  fix?: Partial<StrategyProfile>;
+  fixLabel?: string;
+}
+
+/**
+ * What is wrong with the settings somebody is actually running.
+ *
+ * Written because the 2026-09-18 round had two users across nineteen sessions
+ * and not one of them on default tuning — twenty-odd distinct strategy hashes
+ * in a week, several carrying knobs this project has already measured as
+ * losing. `trapAwareness` was the worst of them: it is on in the field at 0.1
+ * and at 1, and it measured -3.3 +-2.0 bb/100 over 40,000 paired deals, which
+ * is resolved rather than borderline. Every built-in ships it at 0 for that
+ * reason, and a hand-tuned profile is the one place that default can be
+ * missed.
+ *
+ * Notes, not enforcement. The sliders stay where the user put them — this only
+ * makes sure the measurement is on screen next to them.
+ */
+export function profileNotes(p: StrategyProfile, settings: AppSettings): ProfileNote[] {
+  const notes: ProfileNote[] = [];
+  if ((p.trapAwareness ?? 0) > 0) {
+    notes.push({
+      kind: 'trap-awareness',
+      level: 'warn',
+      text:
+        `Trap awareness is at ${p.trapAwareness}. It measured −3.3 ±2.0 bb/100 over 40,000 paired deals — ` +
+        'a resolved loss, not a close call — and there is no usable middle setting. Every built-in ships it off.',
+      fix: { trapAwareness: 0 },
+      fixLabel: 'Turn it off',
+    });
+  }
+  if (needsOpponentReads(p) && !settings.useOpponentReads) {
+    notes.push({
+      kind: 'reads-off',
+      level: 'warn',
+      text:
+        'The “Play the player” dial is on but opponent reads are off, so the dial is inert — ' +
+        'you are getting the rest of the profile only.',
+    });
+  }
+  if ((p.exploit ?? 0) === 0 && settings.useOpponentReads) {
+    notes.push({
+      kind: 'exploit-idle',
+      level: 'info',
+      text:
+        'Reads are on but “Play the player” is off. It is the one read that measured positive ' +
+        '(+1.3 and +1.4 bb/100 across two runs), and it is doing nothing at 0.',
+    });
+  }
+  return notes;
 }

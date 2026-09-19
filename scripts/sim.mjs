@@ -43,6 +43,13 @@ const seed = num('seed', 1);
 const iters = num('iters', 3000);
 const buyIn = num('buyin', 100);
 const stacks = String(flag('stacks', 'pool'));
+// --pool-vpip-min 0.35 seats only loose players; --pool-vpip-max 0.22 only tight ones.
+const poolVpipMin = flag('pool-vpip-min', null);
+const poolVpipMax = flag('pool-vpip-max', null);
+const poolFilter =
+  poolVpipMin !== null || poolVpipMax !== null
+    ? { ...(poolVpipMin !== null ? { vpipMin: Number(poolVpipMin) } : {}), ...(poolVpipMax !== null ? { vpipMax: Number(poolVpipMax) } : {}) }
+    : undefined;
 const profileFlag = flag('profile', null);
 const vsProfile = flag('vs-profile', null);
 const hero = heroConfig(String(flag('style', 'balanced')), flag('bluff', null), flag('iso', null), 'A', profileFlag);
@@ -62,6 +69,10 @@ const heroB =
 
 function heroConfig(style, bluff, iso, label, profileId) {
   const cfg = { label, style, simIterations: iters };
+  // --behind off / --vs-behind off: the open range stops looking at the
+  // measured field behind it (the engine before 2.6.0), for A/B on paired deals.
+  const behindFlag = flag(label === 'A' ? 'behind' : 'vs-behind', null);
+  if (behindFlag === 'off') cfg.behindRead = false;
   // A named profile supplies every number at once, including the behavioural
   // knobs a `--style` name knows nothing about. Looked up rather than copied,
   // so the CLI can never drift from what the app actually plays.
@@ -89,6 +100,7 @@ function heroConfig(style, bluff, iso, label, profileId) {
       slowplay: from.slowplay ?? 0,
       trapAwareness: from.trapAwareness ?? 0,
       exploit: from.exploit ?? 0,
+      fieldSense: from.fieldSense ?? 0,
       ...knobs,
     };
     cfg.label = `${label}:${over.id ?? 'balanced'}${Object.keys(knobs).length ? `[${Object.entries(knobs).map(([k, v]) => `${k}=${v}`).join(',')}]` : ''}`;
@@ -114,6 +126,7 @@ function heroConfig(style, bluff, iso, label, profileId) {
       slowplay: p.slowplay ?? 0,
       trapAwareness: p.trapAwareness ?? 0,
       exploit: p.exploit ?? 0,
+      fieldSense: p.fieldSense ?? 0,
     };
     if (bluff !== null && bluff !== undefined && bluff !== true) {
       const level = Number(bluff);
@@ -166,6 +179,7 @@ const cfg = {
   heroB,
   buyInBB: buyIn,
   villainStacks: stacks === 'match' ? 'match' : 'pool',
+  poolFilter,
   seed,
   onProgress: (done, total) => {
     const now = Date.now();

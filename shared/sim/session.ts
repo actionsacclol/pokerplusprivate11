@@ -12,7 +12,7 @@
 import { fullDeck } from '../poker/cards';
 import type { Street } from '../poker/decision';
 import { makeHeroActor, type HeroConfig, type HeroDecisionLog } from './hero';
-import { poolSize, samplePopulation, sampleSeats, sampleStackBB, type VillainProfile } from './population';
+import { poolSize, samplePopulation, sampleSeats, sampleStackBB, type PoolFilter, type VillainProfile } from './population';
 import { hashSeed, makeRng, shuffle } from './rng';
 import { MEASURED_RAKE, type RakeRule } from '../poker/rake';
 import { playHand, type Actor, type ActionLog } from './table';
@@ -40,6 +40,8 @@ export interface SimConfig {
   villainStacks?: 'pool' | 'match';
   /** Hands between one seat being replaced by a fresh sample from the pool. */
   tableChurn?: number;
+  /** Seat only villains inside a VPIP window — "what if every table were loose". */
+  poolFilter?: PoolFilter;
   seed: number;
   calibration?: VillainCalibration;
   /** Progress callback, every `progressEvery` hands. */
@@ -326,7 +328,7 @@ export class Simulation {
     this.tableRng = makeRng(hashSeed(cfg.seed, 0, 2));
     this.seatRng = makeRng(hashSeed(cfg.seed, 0, 5));
     // Eight villains are kept seated; a hand deals the first n−1 of them.
-    this.table = samplePopulation(cfg.stake, 8, this.tableRng);
+    this.table = samplePopulation(cfg.stake, 8, this.tableRng, cfg.poolFilter);
     // By default both heroes price against whatever the table charges, so a
     // comparison is never a rake-aware strategy measured at a rake-free table
     // or the reverse.
@@ -365,7 +367,7 @@ export class Simulation {
         // replacement inheriting the last occupant's sample would hand hero a
         // solid read on somebody it has never seen.
         this.reads.delete(this.table[seat].name);
-        this.table = this.table.map((p, k) => (k === seat ? samplePopulation(cfg.stake, 1, this.tableRng)[0] : p));
+        this.table = this.table.map((p, k) => (k === seat ? samplePopulation(cfg.stake, 1, this.tableRng, cfg.poolFilter)[0] : p));
       }
       const n = this.fixedSeats ?? sampleSeats(this.seatRng);
       const deal = setupDeal(cfg, i, this.table, n);

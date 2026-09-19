@@ -295,3 +295,109 @@ test('two pair heads-up still goes in deep', () => {
   );
   assert.notEqual(d.action, 'FOLD', `Top two pair must still stack off deep HU (got ${d.action}: ${d.reasons.join(' | ')})`);
 });
+
+// ── The gate must not fold the option it still has ────────────────────────
+//
+// Round 2026-09-18. The gate's floor is the better of the incremental price
+// and a whole-stack breakeven, and on the flop the second of those assumes a
+// commitment hero has not made: two cards are still to come and two decisions
+// with them. Priced as though the rest of the stack always follows, an
+// overpair on 5c2h8c folded to 27.5 into 110.5 — a call the engine's own
+// `evC` put at +14.07bb, logged with the note "the incremental price said
+// call; the commitment said no". 41.5bb, the fourth-largest loss in the round.
+
+test('an overpair facing a small flop raise keeps its turn decision', () => {
+  const d = decide(
+    spot({
+      hero: c('Jh Jc'),
+      board: c('5c 2h 8c'),
+      potBB: 110.5,
+      toCallBB: 27.5,
+      heroStackBB: 194,
+      effectiveStackBB: 126,
+      committedBB: 41.5,
+      position: 'BB',
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      villainAggression: 2,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.notEqual(
+    d.action,
+    'FOLD',
+    `an overpair getting 4:1 on the flop with two cards to come must not be folded by the commitment gate (${d.reasons.join(' | ')})`,
+  );
+});
+
+test('the river keeps the full-stack price — there is no option left to value', () => {
+  // The same floor is correct once there is nothing to fold to. A weak pair
+  // facing a near-pot river bet that commits the stack is still a fold.
+  const d = decide(
+    spot({
+      hero: c('7h 7c'),
+      board: c('Ad Kc 9s 4h 2d'),
+      potBB: 90,
+      toCallBB: 60,
+      heroStackBB: 120,
+      effectiveStackBB: 120,
+      committedBB: 30,
+      villainPosition: 'CO',
+      villainWasAggressor: true,
+      villainAggression: 3,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', `underpair on a river stack-off must still fold (got ${d.action}: ${d.reasons.join(' | ')})`);
+});
+
+// ── A jam range is a heads-up range ───────────────────────────────────────
+//
+// `JAM_PREMIUM` exists so `commitSize` may escalate a deep re-raise into the
+// all-in it already is. AKo is in it because it is happy to get one caller.
+// With a field still live nothing checked that, and a 42bb 3-bet from the SB
+// became an 88bb shove of an 88bb stack into five opponents — the single
+// biggest pot lost in the 2026-09-18 round, at -68.5bb.
+
+test('a 3-bet into a live field is not escalated to a shove', () => {
+  const d = decide(
+    spot({
+      hero: c('Ah Kd'),
+      potBB: 21.5,
+      toCallBB: 5.5,
+      heroStackBB: 88,
+      effectiveStackBB: 88,
+      committedBB: 0.5,
+      position: 'SB',
+      villains: 5,
+      villainPosition: 'HJ',
+      villainWasAggressor: true,
+      villainAggression: 1,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.equal(d.action, 'RAISE', `AKo should still 3-bet (got ${d.action})`);
+  assert.ok(d.sizeBB < 88, `but not for the whole 88bb stack into five opponents — got ${d.sizeBB}bb`);
+});
+
+test('heads-up, the same escalation still happens', () => {
+  // The guard is about the field, not about the hand. Remove the field and
+  // the original behaviour has to survive intact.
+  const d = decide(
+    spot({
+      hero: c('Ah Kd'),
+      potBB: 21.5,
+      toCallBB: 5.5,
+      heroStackBB: 88,
+      effectiveStackBB: 88,
+      committedBB: 0.5,
+      position: 'SB',
+      villains: 1,
+      villainPosition: 'HJ',
+      villainWasAggressor: true,
+      villainAggression: 1,
+      facingPreflopRaise: true,
+    }),
+  );
+  assert.ok(d.sizeBB >= 88, `heads-up AKo should still get the jam — got ${d.action} ${d.sizeBB}bb`);
+});

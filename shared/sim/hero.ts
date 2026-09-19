@@ -28,6 +28,8 @@ export interface HeroConfig {
    * `simulate` keeps the two in step.
    */
   rake?: RakeRule;
+  /** Let the open range see the measured field behind it (default on). False = the pre-2.6.0 engine. */
+  behindRead?: boolean;
   /**
    * What hero has been able to measure about each seat, by seat name.
    *
@@ -144,6 +146,19 @@ export function spotFor(hand: Hand, seatIdx: number, cfg: HeroConfig, seed: numb
       const r = focus ? cfg.reads?.get(focus.name) : null;
       if (!r) return null;
       return { hands: r.hands, vpip: r.vpip, pfr: r.pfr, threeBet: null, foldToCbet: r.foldToCbet, wtsd: null };
+    })(),
+    // The field still to act, as the sim's own book has measured it — the
+    // same map `villainObserved` reads from, so the hero learns the table at
+    // the same rate the app would. `behindRead: false` on the config is the
+    // A/B switch: the old engine, for measuring this against.
+    behindRead: (() => {
+      if (cfg.behindRead === false || street !== 'preflop' || toCall > 1.05) return null;
+      const xs = hand.seats
+        .filter((s, k) => k !== seatIdx && !s.folded && s.actedAtRaise < 0)
+        .map((s) => cfg.reads?.get(s.name))
+        .filter((r): r is NonNullable<typeof r> => !!r && r.hands >= 40 && r.vpip !== null);
+      if (xs.length < 2) return null;
+      return { players: xs.length, vpip: xs.reduce((a, r) => a + (r.vpip as number), 0) / xs.length };
     })(),
     villainCalledThreeBet: street !== 'preflop' && heroThreeBetPreflop && heroRaisedPreflop,
     facingPreflopRaise: street === 'preflop' && (me.position === 'BB' ? toCall > 0.01 : toCall > 1.05),

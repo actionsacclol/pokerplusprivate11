@@ -193,3 +193,28 @@ test('with no read at all, multiway equity is untouched by the change', () => {
   });
   assert.equal(decide(mk()).equity, decide(mk()).equity, 'deterministic in the seed');
 });
+
+// ── A counted player beats the pool's cap ─────────────────────────────────
+//
+// The absolute 4% cap on a 3-bettor's width is a statement about the pool:
+// the 1,020 measured profiles 3-bet 2.5% hand-weighted, median 2.1%, so 4% is
+// roughly their 75th percentile and the right read for a seat nothing is
+// known about. But it was applied after the read blend, so it also overrode
+// the one number that is not a guess. The measured spread is wide — p90 6.8%,
+// p99 12.6% — and a player actually counted at 12% was still being folded to
+// as though they held the top 4%.
+
+test('a measured 3-bettor wider than the pool is not clamped back to it', () => {
+  // `raiseToPot` has to be set: the cap lives inside the size-narrowing block
+  // and does not run at all without a size to narrow by.
+  const nit = width({ observed: { hands: 400, vpip: 0.3, pfr: 0.14, threeBet: 0.02 }, raiseNumber: 2, raiseToPot: 1.6 });
+  const loose = width({ observed: { hands: 400, vpip: 0.3, pfr: 0.14, threeBet: 0.12 }, raiseNumber: 2, raiseToPot: 1.6 });
+  assert.ok(loose > 0.04, `a counted 12% 3-bettor must read wider than the pool cap (got ${(100 * loose).toFixed(1)}%)`);
+  assert.ok(loose > nit, `and wider than a counted 2% 3-bettor (${(100 * loose).toFixed(1)}% vs ${(100 * nit).toFixed(1)}%)`);
+});
+
+test('an unknown 3-bettor still gets the pool cap', () => {
+  // No read, no exemption. This is the case the cap was written for.
+  const w = width({ raiseNumber: 2, raiseToPot: 1.6 });
+  assert.ok(w <= 0.04 + 1e-9, `an uncounted 3-bettor must stay at the pool's 4% (got ${(100 * w).toFixed(1)}%)`);
+});

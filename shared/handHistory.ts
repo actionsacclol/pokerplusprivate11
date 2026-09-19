@@ -79,6 +79,20 @@ export type HHEvent =
       /** Time on the clock before acting, when the clock was seen; else null. */
       thinkMs: number | null;
       /**
+       * Time since the previous action in this hand was observed (the deal, for
+       * the first one). Null on inferred `order` acts, whose moment is unknown
+       * by construction.
+       *
+       * Exists because `thinkMs` was null on all 102,205 acts across the
+       * 2026-09-18 corpus: the seat's on-the-clock marker never matched the
+       * client, so the clock was never seen. This needs no marker — the
+       * recorder already knows when it saw each action — and it is the signal
+       * that separated humans (decision-time CV 0.68–1.02) from nobody at all
+       * in that round. Bounded by the read cadence, so accurate to about a
+       * second; comparable across seats because it is the same clock for all.
+       */
+      sinceLastMs: number | null;
+      /**
        * How the action was inferred: chips moved, the fold marker, the badge,
        * the clock leaving without a chip, or the action order passing the
        * seat by (a later seat acted, or the street closed, so this one must
@@ -150,6 +164,8 @@ export class HandHistoryBuilder {
   private lastPot = 0;
   private seats = new Map<number, SeatState>();
   private lastActor: number | null = null;
+  /** When the previous action in the hand (or the deal) was observed. See `sinceLastMs`. */
+  private lastActAt: number | null = null;
   private button: number | null = null;
   /** The big blind's seat, so preflop action order can start after it. */
   private bbSeat: number | null = null;
@@ -297,6 +313,7 @@ export class HandHistoryBuilder {
         } else if (bet > this.maxBet + EPS) action = this.maxBet <= EPS && this.street !== 'preflop' ? 'BET' : 'RAISE';
         else action = 'CALL';
         if (allIn && action !== 'POST') action = 'ALL-IN';
+        const sinceChips = this.sinceLast(t.at);
         if (action !== 'POST') out.push(...this.passedOver(s.index, t.at, potBefore));
         out.push({
           kind: 'act',
@@ -310,8 +327,10 @@ export class HandHistoryBuilder {
           toBB: round2(bet),
           potBB: round2(potBefore),
           thinkMs: action === 'POST' ? null : think(),
+          sinceLastMs: action === 'POST' ? null : sinceChips,
           via: 'chips',
         });
+        this.lastActAt = t.at;
         st.streetBet = bet;
         if (bet > this.maxBet) this.maxBet = bet;
         st.activeSince = null;
@@ -327,6 +346,7 @@ export class HandHistoryBuilder {
       // Folded.
       if (s.folded && !st.folded) {
         st.folded = true;
+        const sinceFold = this.sinceLast(t.at);
         out.push(...this.passedOver(s.index, t.at, potBefore));
         out.push({
           kind: 'act',
@@ -340,8 +360,10 @@ export class HandHistoryBuilder {
           toBB: round2(st.streetBet),
           potBB: round2(potBefore),
           thinkMs: think(),
+          sinceLastMs: sinceFold,
           via: 'fold',
         });
+        this.lastActAt = t.at;
         st.acted = true;
         st.activeSince = null;
         st.badge = s.lastAction;
@@ -356,15 +378,18 @@ export class HandHistoryBuilder {
         st.badge = badgeNow;
         if (k === 'CHECK' && bet <= this.maxBet + EPS && !st.acted) {
           out.push(...this.passedOver(s.index, t.at, potBefore));
-          out.push(this.check(s.index, st, t.at, potBefore, 'badge', think(), badgeNow));
+          out.push(this.check(s.index, st, t.at, potBefore, 'badge', think(), badgeNow, this.sinceLast(t.at)));
+          this.lastActAt = t.at;
           continue;
         }
       }
 
       // The clock left without a chip moving or a marker appearing: a check.
       if (wasActive && !s.active && st.streetBet >= this.maxBet - EPS && !st.acted) {
+        const sinceCheck = this.sinceLast(t.at);
         out.push(...this.passedOver(s.index, t.at, potBefore));
-        out.push(this.check(s.index, st, t.at, potBefore, 'clock', think(), s.lastAction));
+        out.push(this.check(s.index, st, t.at, potBefore, 'clock', think(), s.lastAction, sinceCheck));
+        this.lastActAt = t.at;
         continue;
       }
 
@@ -413,6 +438,7 @@ export class HandHistoryBuilder {
     via: 'badge' | 'clock' | 'order',
     thinkMs: number | null = null,
     badge?: string | null,
+    sinceLastMs: number | null = null,
   ): HHEvent {
     st.acted = true;
     st.activeSince = null;
@@ -430,8 +456,14 @@ export class HandHistoryBuilder {
       toBB: round2(st.streetBet),
       potBB: round2(potBefore),
       thinkMs,
+      sinceLastMs,
       via,
     };
+  }
+
+  /** Time since the last observed action in this hand, or since the deal. */
+  private sinceLast(at: number): number | null {
+    return this.lastActAt === null ? null : Math.max(0, at - this.lastActAt);
   }
 
   private open(t: HHTableIn, dealt: HHSeatIn[]): HHEvent[] {
@@ -496,6 +528,7 @@ export class HandHistoryBuilder {
           toBB: round2(s.betBB),
           potBB: 0,
           thinkMs: null,
+          sinceLastMs: null,
           via: 'chips',
         });
         st.streetBet = s.betBB;
@@ -505,6 +538,8 @@ export class HandHistoryBuilder {
       if (s.active) st.activeSince = t.at;
       st.badge = s.lastAction;
     }
+    // The deal starts the clock for the first action of the hand.
+    this.lastActAt = t.at;
     this.lastPot = t.potBB;
     return out;
   }

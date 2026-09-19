@@ -16,7 +16,13 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BUILT_IN_PROFILES, needsOpponentReads, profileNeedingReads } from './.build/sim.mjs';
+import {
+  BUILT_IN_PROFILES,
+  needsOpponentReads,
+  profileNeedingReads,
+  profileNotes,
+  RECOMMENDED_PROFILE_ID,
+} from './.build/sim.mjs';
 
 const byId = (id) => BUILT_IN_PROFILES.find((p) => p.id === id);
 const settings = (activeProfileId, useOpponentReads) => ({
@@ -63,4 +69,51 @@ test('the exploit dial at zero does not trip it', () => {
   // on reads. Anchor ships `exploit: 0` explicitly, so this is a real case.
   assert.equal(needsOpponentReads({ id: 'z', name: 'Z', openShift: 0, exploit: 0 }), false);
   assert.equal(needsOpponentReads(byId('anchor')), false);
+});
+
+// ── The way back from a hand-tuned profile ───────────────────────────────
+//
+// The 2026-09-18 round: nineteen sessions, two users, not one on default
+// tuning — twenty-odd strategy hashes in a week, several carrying knobs the
+// project has already measured as losing. The panel could copy a built-in but
+// had no route back to one, so a drifted profile stayed drifted.
+
+test('the recommended profile is a real built-in', () => {
+  assert.ok(byId(RECOMMENDED_PROFILE_ID), `RECOMMENDED_PROFILE_ID must name a built-in (got ${RECOMMENDED_PROFILE_ID})`);
+});
+
+test('every built-in ships trap awareness off, so none of them warns about it', () => {
+  // The knob measured -3.3 +-2.0 bb/100 over 40,000 paired deals. If a
+  // built-in ever picks it up, this test is the thing that argues about it.
+  for (const p of BUILT_IN_PROFILES) {
+    const notes = profileNotes(p, settings(p.id, false));
+    assert.ok(
+      !notes.some((n) => /Trap awareness/.test(n.text)),
+      `${p.name} should not be carrying trap awareness (got ${p.trapAwareness})`,
+    );
+  }
+});
+
+test('a hand-tuned profile with trap awareness on is warned, with a fix attached', () => {
+  const drifted = { ...byId('balanced'), id: 'mine', name: 'Mine', builtIn: undefined, trapAwareness: 0.35 };
+  const notes = profileNotes(drifted, settings('mine', false));
+  const trap = notes.find((n) => /Trap awareness/.test(n.text));
+  assert.ok(trap, 'a profile with trapAwareness > 0 must be warned about');
+  assert.equal(trap.level, 'warn');
+  assert.equal(trap.fix.trapAwareness, 0, 'the warning has to carry the one-click correction');
+});
+
+test('reads on with the exploit dial at zero is an info note, not a warning', () => {
+  // The opposite mistake to Predator-with-reads-off, and much cheaper: the
+  // user is paying for reads and not spending them. Worth saying once; not
+  // worth an amber banner.
+  const notes = profileNotes(byId('balanced'), settings('balanced', true));
+  const idle = notes.find((n) => /Play the player/.test(n.text));
+  assert.ok(idle, 'should mention that the one read that measured positive is off');
+  assert.equal(idle.level, 'info');
+  assert.equal(idle.fix, undefined, 'an info note must not silently rewrite the profile');
+});
+
+test('a clean profile with reads off says nothing at all', () => {
+  assert.deepEqual(profileNotes(byId('balanced'), settings('balanced', false)), []);
 });

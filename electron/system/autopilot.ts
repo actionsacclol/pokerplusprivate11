@@ -745,6 +745,25 @@ export async function start(): Promise<StartResult> {
     });
   }
 
+  // Stay at micro. Measured across the fleet's 1,020 opponent profiles the
+  // pool gets tougher with every step up — fish are 6.2% of hands at
+  // 0.01/0.02, 4.4% at 0.05/0.1, 2.3% at 0.1/0.2 and none at 0.5/1 — while
+  // the rake in big blinds is nearly flat until 0.5/1. Every measured edge this
+  // bot has was measured at the bottom. A note, not a block: the table is the
+  // user's to choose, but they should choose it knowing this.
+  const realBB = venue.playMoney === true || shapeSaysPlayMoney ? null : table.bigBlind;
+  if (realBB !== null && Number.isFinite(realBB) && realBB > 0.02) {
+    note({
+      kind: 'read',
+      headline: `This is a ${table.smallBlind ?? realBB / 2}/${realBB} table — the bot is tuned for 0.01/0.02`,
+      detail: [
+        'the opponent pool gets measurably tougher at every stake above the lowest, and the rake per big blind barely falls',
+        'every measured edge this bot has was measured at 0.01/0.02; above it the numbers are unproven at best',
+      ],
+      tone: 'warn',
+    });
+  }
+
   const sessionId = recorder.start({
     table: table.tableId,
     seats: table.dealtIn,

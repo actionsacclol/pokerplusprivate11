@@ -800,6 +800,8 @@ export interface StrategyProfile {
   raiseSizeSense?: number;
   /** How often a monster checks back with the initiative heads-up, 0..0.6. */
   slowplay?: number;
+  /** How far the open range tightens into a field measured loose, 0..1. Absent means 0 — never. */
+  fieldSense?: number;
   /** How hard hero folds strong hands the value half of a line has beaten, 0..1. */
   trapAwareness?: number;
   /**
@@ -988,6 +990,7 @@ export const PROFILE_LIMITS = {
   slowplay: { min: 0, max: 0.6, step: 0.05 },
   trapAwareness: { min: 0, max: 1, step: 0.1 },
   exploit: { min: 0, max: 1, step: 0.1 },
+  fieldSense: { min: 0, max: 1, step: 0.1 },
 } as const;
 
 // ── Licensing ─────────────────────────────────────────────────────────────
@@ -1148,7 +1151,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // DOM read costs milliseconds, so there is nothing to save by waiting.
   autoWatch: true,
   autoWatchIntervalMs: 1200,
-  style: 'balanced',
+  style: 'aggressive',
   seats: 6,
   heroPosition: 'BTN',
   simIterations: 15000,
@@ -1184,7 +1187,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // Empty: the built-ins are not copied in, so a later change to them reaches
   // existing installs. Only profiles the user made are stored here.
   strategyProfiles: [],
-  activeProfileId: 'balanced',
+  // Aggressive: +7.5 +-4.1 bb/100 over Balanced on 40,000 paired deals, and
+  // better at both a loose and a tight pool. Changed 2.6.0; every earlier
+  // install keeps whatever it had, and the Strategy page offers the switch.
+  activeProfileId: 'aggressive',
 
   launchAtStartup: false,
   responsibleUseAccepted: false,

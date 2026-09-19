@@ -101,12 +101,17 @@ test('the uncalled excess comes out of the pot, not just off the call', () => {
 test('a price hero can pay in full is left exactly alone', () => {
   // The correction must be invisible everywhere else. Same shape, deep enough
   // to cover the jam.
+  //
+  // Deep enough, too, that the preflop commitment gate stays asleep: 62.5bb in
+  // is under 40% of a 212.5bb stack. That gate now reports its own floor as
+  // `requiredEquity` when it fires (see the next test), so leaving it armed
+  // here would test two things at once and tell us which neither.
   const raw = spot({
     hero: c('Jh Jc'),
     potBB: 80.5,
     toCallBB: 50,
-    heroStackBB: 120,
-    effectiveStackBB: 120,
+    heroStackBB: 200,
+    effectiveStackBB: 200,
     committedBB: 12.5,
     villainPosition: 'HJ',
     villainWasAggressor: true,
@@ -118,6 +123,40 @@ test('a price hero can pay in full is left exactly alone', () => {
   assert.ok(
     Math.abs(d.requiredEquity - 50 / 130.5) < 0.005,
     `an affordable call keeps the ordinary pot odds — got ${(d.requiredEquity * 100).toFixed(1)}%`,
+  );
+});
+
+test('a commitment-gate fold reports the numbers the gate actually used', () => {
+  // The fold that made users call these decisions broken. Against the chart's
+  // wide 3-betting range JJ has ~48% and the raw price is ~37%, so the record
+  // read "eq=47.7% req=36.6% action=FOLD" — a 48% hand mucking at a 37% price.
+  // The gate did not decide on those numbers: it priced JJ against the pool's
+  // stack-off range and against the whole-stack breakeven. Whatever the fold
+  // is worth, the record has to show the arithmetic that produced it.
+  const d = decide(
+    spot({
+      hero: c('Jh Jd'),
+      potBB: 162.5,
+      toCallBB: 94,
+      heroStackBB: 100.5,
+      effectiveStackBB: 100.5,
+      committedBB: 28.5,
+      position: 'BTN',
+      villainPosition: 'UTG',
+      villainWasAggressor: true,
+      villainAggression: 2,
+      facingPreflopRaise: true,
+      facingThreeBet: true,
+    }),
+  );
+  assert.equal(d.action, 'FOLD', `the gate should still fold this (got ${d.action})`);
+  assert.ok(
+    d.requiredEquity > d.equity,
+    `a fold must not report more equity (${(d.equity * 100).toFixed(1)}%) than the price it folded to (${(d.requiredEquity * 100).toFixed(1)}%)`,
+  );
+  assert.ok(
+    d.equity < 0.45,
+    `equity must be the one measured against the stack-off range, not the chart's ~48% (got ${(d.equity * 100).toFixed(1)}%)`,
   );
 });
 
