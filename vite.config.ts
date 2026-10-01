@@ -83,6 +83,23 @@ export default defineConfig(({ command }) => ({
           build: { outDir: 'dist-electron', sourcemap: command === 'serve' },
         },
       },
+      {
+        // The simulator worker the MCP `simulate` tool spawns. Its own entry
+        // because a worker thread needs a file to start from; it carries the
+        // engine, so scripts/harden.mjs bytecodes it beside main.js.
+        entry: 'electron/simWorker.ts',
+        onstart() {
+          /* a worker entry never starts Electron */
+        },
+        vite: {
+          resolve: { alias: { '@shared': path.resolve(__dirname, 'shared') } },
+          build: {
+            outDir: 'dist-electron',
+            sourcemap: command === 'serve',
+            rollupOptions: { external: [...WS_OPTIONAL_NATIVE] },
+          },
+        },
+      },
     ]),
     rendererPlugin(),
   ],

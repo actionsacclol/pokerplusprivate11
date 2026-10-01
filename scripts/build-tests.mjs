@@ -217,6 +217,19 @@ for (const [entry, out] of [
   [['shared', 'poker', 'rake.ts'], 'sim-rake.mjs'],
   [['shared', 'stake', 'liveness.ts'], 'stake-liveness.mjs'],
   [['shared', 'limits.ts'], 'limits.mjs'],
+  // The dealt-ring lock: which seats positions are counted over, held for the
+  // hand rather than re-derived from whoever still shows cards.
+  [['shared', 'stake', 'dealtRing.ts'], 'stake-dealt-ring.mjs'],
+  // The MCP protocol dispatcher and the text an AI client is handed. Pure, so
+  // a test can run the whole handshake-list-call conversation in memory.
+  [['shared', 'mcp', 'protocol.ts'], 'mcp-protocol.mjs'],
+  [['shared', 'mcp', 'guide.ts'], 'mcp-guide.mjs'],
+  [['shared', 'mcp', 'units.ts'], 'mcp-units.mjs'],
+  [['shared', 'mcp', 'live.ts'], 'mcp-live.mjs'],
+  // What the MCP tools compute for an AI that wants to learn from a session
+  // and test a strategy on it: the session summary and the decision replay.
+  [['shared', 'analysis', 'summary.ts'], 'analysis-summary.mjs'],
+  [['shared', 'analysis', 'replay.ts'], 'analysis-replay.mjs'],
 ]) {
   await build({
     entryPoints: [path.join(root, ...entry)],

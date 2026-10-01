@@ -6,6 +6,7 @@ import {
   History as HistoryIcon,
   Info,
   MessageSquare,
+  Plug,
   Settings as SettingsIcon,
   Spade,
   Sparkles,
@@ -26,7 +27,8 @@ export type RouteId =
   | 'console'
   | 'settings'
   | 'about'
-  | 'lab';
+  | 'lab'
+  | 'ai';
 
 const NAV: Array<{ id: RouteId; label: string; icon: typeof Spade }> = [
   { id: 'table', label: 'Table', icon: Spade },
@@ -36,6 +38,7 @@ const NAV: Array<{ id: RouteId; label: string; icon: typeof Spade }> = [
   { id: 'players', label: 'Players', icon: Users },
   { id: 'strategy', label: 'Strategy', icon: BookOpen },
   { id: 'lab', label: 'Lab', icon: FlaskConical },
+  { id: 'ai', label: 'AI Access', icon: Plug },
   { id: 'history', label: 'History', icon: HistoryIcon },
   { id: 'console', label: 'Console', icon: Terminal },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },

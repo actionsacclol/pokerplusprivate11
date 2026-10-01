@@ -161,6 +161,44 @@ export interface Spot {
    * action in front of them exactly as before.
    */
   committedBB?: number;
+  /**
+   * The effective stack when the hand was dealt: the smaller of hero's
+   * starting stack and the deepest live opponent's, in big blinds.
+   *
+   * The engine used to reconstruct it as `effectiveStackBB + committedBB`,
+   * which is right until the opponent is all-in: their stack then reads zero,
+   * `effectiveStackBB` falls back to whoever else still has chips, and a
+   * river call of 19.7 against a shove was described as "100bb of a 83bb
+   * stack" at a table where both players had started with a hundred. The
+   * figure also picks the depth tier for the stack-off band. Optional; absent
+   * falls back to the reconstruction, and the reconstruction is always a
+   * floor on it.
+   */
+  startEffectiveBB?: number;
+  /**
+   * How many raises have gone in before the flop this hand, hero's included:
+   * 1 an open, 2 a 3-bet, 3 a 4-bet, and so on. Counted from the table's own
+   * hand history. Absent means unknown, and `facingThreeBet` decides alone —
+   * which is how a 5-bet shove over hero's 4-bet was described as "a 4-bet
+   * against a 3-bet" and priced at a 3-bettor's width.
+   */
+  preflopRaises?: number;
+  /**
+   * Aggressive actions by opponents on the current postflop street: bets and
+   * raises, not calls. `villainAggression` sees only hero's own vantage —
+   * "a bet to me" or "raised over my bet" — so a villain raising another
+   * villain's bet, with hero yet to act, read as a single small bet. Absent
+   * means unknown.
+   */
+  streetRaises?: number;
+  /**
+   * Whether the opponent being faced has acted on this street. With no bet
+   * live the river range model used to subtract the hands that "would nearly
+   * always bet" and call the result "Checked river" even when hero was first
+   * to act and villain had done nothing yet. Absent means unknown, and the
+   * subtraction stands.
+   */
+  villainActedThisStreet?: boolean;
   style: RiskStyle;
   /**
    * Explicit tuning, from the active strategy profile. Absent falls back to the
@@ -597,6 +635,18 @@ const SET_MINE_RATIO = 18;
 /** ...and never for a stack too small to be worth stacking anyone off with. */
 const SET_MINE_MIN_BEHIND_BB = 25;
 
+/**
+ * The effective stack at the deal, in big blinds — the depth the commitment
+ * gate measures against. The recorded figure when the caller had one, never
+ * less than the reconstruction (chips behind plus what the hand has cost),
+ * which a misread start stack must not undercut.
+ */
+function startEffectiveOf(spot: Spot, eff: number, committed: number): number {
+  const rebuilt = eff + committed;
+  const recorded = spot.startEffectiveBB;
+  return typeof recorded === 'number' && Number.isFinite(recorded) && recorded > rebuilt ? recorded : rebuilt;
+}
+
 /** Committing more than this fraction of the hand's starting stack is a stack-off. */
 const COMMIT_TRIGGER_FRAC = 0.4;
 /**
@@ -652,7 +702,12 @@ function commitFloor(toCall: number, pot: number, eff: number, foldsRemain = fal
  * short-stack commit. The money that was lost was lost DEEP — 373bb, 287bb,
  * 241bb — and depth is the thing that decides what a call-down needs to beat.
  */
-function commitBandOk(strength: HandStrength, startEff: number, villains: number, wetness: number): boolean {
+export function commitBandOk(strength: HandStrength, startEff: number, villains: number, wetness: number): boolean {
+  // A hand the board made is not a hand. KhTh on AhAdQd was labelled "Top
+  // pair, top kicker" and cleared this band on the strength of a kicker; so
+  // did AK on 8-8-2-6 and K4 on 7-3-7-5. The label is fixed, and the flag is
+  // tested here directly so the band never again depends on the wording.
+  if (!strength.madeWithHoleCards) return false;
   // Two pair and better may always put a short or medium stack in.
   if (strength.category >= 3) return true;
   const topPairPlus = strength.category >= 2 || /^(Overpair|Top pair)/.test(strength.label);
@@ -726,9 +781,12 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
   const dead = spot.deadBB ?? 1.5;
   const required = potOdds(toCall, pot);
   const committed = Math.max(0, spot.committedBB ?? 0);
-  const startEff = eff + committed;
+  const startEff = startEffectiveOf(spot, eff, committed);
   const commitCall =
     toCall > 0 && committed + toCall >= COMMIT_MIN_BB && committed + toCall >= COMMIT_TRIGGER_FRAC * Math.max(1, startEff);
+  // The raise hero is answering, numbered: 1 an open, 2 a 3-bet, 3 a 4-bet.
+  // The table's count when it is known, else the old two-state guess.
+  const raiseNumber = Math.max(spot.preflopRaises ?? 0, spot.facingThreeBet ? 2 : 1);
   /**
    * What hero already has in front preflop — the posted blind, a limp, or the
    * raise now being 3-bet over. Falls back to the seat's blind when the
@@ -815,14 +873,19 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       // opponents — see the 3-bet branch below, same guard, same reason.
       if (size >= eff && startEff > 40 && (spot.villains > 1 || weightOf(JAM_PREMIUM, a, b) < gate)) size = target;
       sizeBB = tidyBet(size);
-      reasons.push(`${strength.label} is a 4-bet against a 3-bet at this depth.`);
+      // Named by count, not by branch: this branch answers every raise over
+      // hero's raise, and "a 4-bet against a 3-bet" was written on a decision
+      // facing a 5-bet shove.
+      reasons.push(`${strength.label} is a ${raiseNumber + 1}-bet against a ${raiseNumber}-bet at this depth.`);
       alternatives.push({ action: 'CALL', sizeBB: toCall, ev: 0, note: 'flatting keeps their bluffs in' });
     } else if (callW >= gate) {
       action = 'CALL';
       sizeBB = toCall;
-      reasons.push(`${strength.label} plays well enough postflop to call the 3-bet, but is not strong enough to 4-bet.`);
+      reasons.push(
+        `${strength.label} plays well enough postflop to call the ${raiseNumber}-bet, but is not strong enough to ${raiseNumber + 1}-bet.`,
+      );
     } else {
-      reasons.push(`${strength.label} is not in the continuing range against a 3-bet.`);
+      reasons.push(`${strength.label} is not in the continuing range against a ${raiseNumber}-bet.`);
     }
   } else if (facingRaise) {
     const raiser = spot.villainPosition ?? 'CO';
@@ -996,7 +1059,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
     // 54s once called 37bb off the back of that. betToPotRatio handles the
     // bet-inclusive pot convention.
     raiseToPot: facingRaise && toCall > 0 ? betToPotRatio(toCall, pot) : 0,
-    raiseNumber: spot.facingThreeBet ? 2 : 1,
+    raiseNumber,
     street: 'preflop',
   });
   const eq = handEquity(spot.hero, [], Math.max(1, spot.villains), {
@@ -1011,7 +1074,7 @@ function decidePreflop(spot: Spot, strength: HandStrength, started: number): Dec
       streetAggression: 0,
       betToPot: 0,
       raiseToPot: facingRaise && toCall > 0 ? betToPotRatio(toCall, pot) : 0,
-      raiseNumber: spot.facingThreeBet ? 2 : 1,
+      raiseNumber,
       street: 'preflop',
     }),
     timeBudgetMs: 120,
@@ -1299,7 +1362,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
   const eff = Math.max(0, spot.effectiveStackBB);
   const required = potOdds(toCall, pot);
   const committed = Math.max(0, spot.committedBB ?? 0);
-  const startEff = eff + committed;
+  const startEff = startEffectiveOf(spot, eff, committed);
   const commitCall =
     toCall > 0 && committed + toCall >= COMMIT_MIN_BB && committed + toCall >= COMMIT_TRIGGER_FRAC * Math.max(1, startEff);
   // The pot handed in already contains villain's bet, so the bet has to be
@@ -1318,6 +1381,7 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     observed: spot.villainObserved ?? null,
     betToPot,
     street,
+    villainChecked: spot.villainActedThisStreet,
   });
 
   const villains = Math.max(1, spot.villains);
@@ -1527,11 +1591,12 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // a bet asks for a real hand at every size, not only at stack size.
     const facingRaiseHere = spot.villainAggression >= 2 && toCall >= 5;
     const raiseBandOk =
-      startEff <= 25
+      strength.madeWithHoleCards &&
+      (startEff <= 25
         ? strength.category >= 2 || /^(Overpair|Top pair)/.test(strength.label)
         : villains === 1
           ? strength.category >= 2
-          : strength.category >= 3;
+          : strength.category >= 3);
     // With the raise-narrowed range above, `eq` is already the honest number,
     // so most one-pair continues die on price and this overlay is the
     // backstop. The escape hatch is deliberate: a hand that clears the honest
@@ -1915,7 +1980,8 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
     // choice for the same hand.
     const slowplayRate = Math.max(0, Math.min(0.6, tuningOf(spot).slowplay));
     const safeBoard = texture.wetness < 0.4 && strength.flushDraw === 'none' && strength.straightDraw !== 'open-ended';
-    const monster = strength.category >= 3 || (strength.category === 2 && /^Overpair/.test(strength.label));
+    const monster =
+      strength.madeWithHoleCards && (strength.category >= 3 || (strength.category === 2 && /^Overpair/.test(strength.label)));
     const slowplay =
       slowplayRate > 0 &&
       spot.heroWasAggressor === true &&
@@ -1943,10 +2009,19 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
       chosenModel = { foldEquity: best.foldEquity, eqCalled: best.eqCalled };
 
       const board = describeTexture(texture);
-      if (eq >= gate) {
+      // The sentence is chosen by what the bet is priced on. `eq` is hero
+      // against the whole range; `best.eqCalled` is hero against the part of
+      // it the model says continues, and that is the number the bet's EV
+      // actually runs on. Choosing "value" by `eq` alone described a bet with
+      // 20% when called as thin value: the EV was fold equity, and the words
+      // said the opposite.
+      if (best.eqCalled >= 0.5 && eq >= gate) {
         reasons.push(`${strength.label} is good ${(eq * 100).toFixed(1)}% of the time here — bet for value.`);
-      } else if (eq >= gate - 0.12 && villains === 1) {
-        reasons.push(`${strength.label} is ahead often enough for a thin value bet — ${(best.fraction * 100).toFixed(0)}% of the pot gets called by worse.`);
+      } else if (best.eqCalled >= 0.4 && eq >= gate - 0.12 && villains === 1) {
+        reasons.push(
+          `${strength.label} is ahead often enough for a thin value bet: ${(best.fraction * 100).toFixed(0)}% of the pot, ` +
+            `and it is ${(best.eqCalled * 100).toFixed(0)}% against the hands that call.`,
+        );
       } else if (strongDraw) {
         reasons.push(`Semi-bluff with ${strength.outs} outs: you either take it down now or improve to the best hand.`);
       } else {

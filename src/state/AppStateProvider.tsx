@@ -121,6 +121,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         case 'log':
           setLogs((cur) => [...cur, { at: ev.at, level: ev.level, line: ev.line }].slice(-600));
           break;
+        case 'settings':
+          // Changed elsewhere — an AI client activating a profile through
+          // MCP, say. Taken as is, so no page keeps a stale copy that its
+          // next save would write back over the change.
+          setSettings(ev.settings);
+          break;
         default:
           break;
       }

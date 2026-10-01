@@ -17,3 +17,4 @@ export * from './decision';
 export * from './sizing';
 export * from './humanize';
 export * from './bluff';
+export * from './profiles';

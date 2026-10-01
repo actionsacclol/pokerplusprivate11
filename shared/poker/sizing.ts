@@ -129,6 +129,19 @@ export function describeSizing(
   street: Street,
   effectiveStackBB: number,
   presets?: SizingPreset[],
+  /**
+   * What hero is facing, in big blinds. Zero when nothing is in front of hero,
+   * which is what every caller before 2026-09-28 implicitly assumed.
+   *
+   * A pot-fraction button is priced by the client as a *raise* when there is
+   * a bet to answer: the call, plus the fraction of the pot after that call
+   * has gone in. The mapper used to price every button as a bet — pot times
+   * fraction — so on the turn, facing 4.5bb into 31.5, the engine's 31.5bb
+   * raise matched "Pot" with zero drift and the client put in 40.5. Two field
+   * hands fitted pot + 2×call exactly (31.5→40.5, 34→42.8). The recorded
+   * `exactBB` was the intent; the debit was the client's arithmetic.
+   */
+  toCallBB = 0,
 ): SizingAdvice {
   const list = presets ?? (street === 'preflop' ? STAKE_PREFLOP_PRESETS : STAKE_POSTFLOP_PRESETS);
   const exactBB = Number(sizeBB.toFixed(2));
@@ -157,7 +170,12 @@ export function describeSizing(
   for (const p of list) {
     let target: number | null = null;
     if (typeof p.bb === 'number') target = p.bb;
-    else if (typeof p.potFraction === 'number' && potBB > 0) target = potBB * p.potFraction;
+    else if (typeof p.potFraction === 'number' && potBB > 0) {
+      // Facing a bet the button is a raise: call it, then bet the fraction of
+      // the pot that call has just made. `potBB` is the displayed pot, which
+      // already contains the bet being answered.
+      target = toCallBB > 0 ? toCallBB + p.potFraction * (potBB + toCallBB) : potBB * p.potFraction;
+    }
     if (target === null || target <= 0) continue;
     const drift = Math.abs(target - sizeBB) / sizeBB;
     if (drift < bestDrift) {

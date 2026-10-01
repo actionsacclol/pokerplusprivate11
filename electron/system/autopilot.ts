@@ -28,7 +28,7 @@ import { hashableTuning, tuningFor } from '@shared/poker/profiles';
 import { blindCarryBB, reconcileStack } from '@shared/accounting';
 import { HandHistoryBuilder } from '@shared/handHistory';
 import { decide, streetOf, type Spot, type Street } from '@shared/poker/decision';
-import { chartFingerprint, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
+import { chartFingerprint, isInPosition, strategyPackVersion, type ObservedVillain, type Position } from '@shared/poker/charts';
 import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
 import { commitsStack, passiveInstead, shoveStandsIn } from '@shared/stake/allin';
 import { looksLikePlayMoney, venueOf } from '@shared/stake/venue';
@@ -338,6 +338,32 @@ let sumResultBB = 0;
 let lastDriftWarnBB = 0;
 /** Between-hands stack moves smaller than this are read noise, not a rebuy. */
 const REBUY_MIN_BB = 2;
+/**
+ * Money arriving *during* a hand, which neither detector below could see.
+ *
+ * Inside a hand hero's chips behind only ever fall — they go to the pot, and
+ * the pot is not paid until the boundary — with two exceptions the pot itself
+ * explains: the award merging into the stack, and an uncalled bet coming back.
+ * Both show as the displayed pot falling. So a rise the pot does not cover is
+ * outside money, whatever the baseline says. The in-hand check further down
+ * only fires on a stack *above* the hand's starting figure, and the client's
+ * automatic top-up lands well under it: 26.9 back to 100 on a hand that
+ * started at 174.8 and lost 147.9, booked as a 74.8 loss. And a top-up landing
+ * inside the settle grace was, by design, the hand's.
+ *
+ * `potCredit` is the pot's recent fall, available to explain a rise on this
+ * pass or the next few — the client clears the pot display and increments the
+ * stack a beat apart. Other seats' rises consume it first, which is how a
+ * top-up that lands on the same pass as the opponent's award is still seen:
+ * the pot went to them, so it cannot also explain hero's rise.
+ */
+let prevPass: { stackBB: number; potBB: number } | null = null;
+let potCredit = 0;
+let potCreditAt = 0;
+/** The settle grace plus a poll: how long a pot's fall may explain a rise. */
+const POT_CREDIT_MS = 5000;
+/** Each other seat's last readable stack, by index, with its occupant. */
+const seatLastStack = new Map<number, { name: string; stackBB: number }>();
 /**
  * When the last hand ended, while its settle is still being held open. 0 when
  * nothing is pending.
@@ -667,6 +693,10 @@ export async function start(): Promise<StartResult> {
   sumResultBB = 0;
   lastDriftWarnBB = 0;
   settlePendingAt = 0;
+  prevPass = null;
+  potCredit = 0;
+  potCreditAt = 0;
+  seatLastStack.clear();
   waitingOn = '';
   faceDownPasses = 0;
   noButtonPasses = 0;
@@ -1243,6 +1273,62 @@ async function tick(): Promise<void> {
       if (sessionChipsPerBB <= 0) sessionChipsPerBB = table.chipsPerBB;
     }
 
+    // ── Money that arrived mid-hand ───────────────────────────────────────
+    //
+    // Ahead of the settle on purpose: a top-up that lands on the settle pass
+    // has to move the baseline before the hand is banked against it, or the
+    // hand is booked with the deposit inside it and the next hand starts a
+    // deposit too high. See `prevPass` for the rule.
+    if (prevPass !== null) {
+      const now = Date.now();
+      if (potCredit > 0 && now - potCreditAt > POT_CREDIT_MS) potCredit = 0;
+      const potDrop = Math.max(0, prevPass.potBB - table.potBB);
+      if (potDrop > 0) {
+        potCredit += potDrop;
+        potCreditAt = now;
+      }
+      // What the other seats gained this pass, off readable stacks only: a seat
+      // that could not be read reads zero, and zero-to-real is not a win.
+      let othersRise = 0;
+      for (const s of table.seats) {
+        if (s.hero || s.empty) continue;
+        const readable = s.stackBB > 0 || s.betBB > 0;
+        const prev = seatLastStack.get(s.index);
+        if (readable && prev && prev.name === s.name && s.stackBB - prev.stackBB > 0.5) othersRise += s.stackBB - prev.stackBB;
+        if (readable) seatLastStack.set(s.index, { name: s.name, stackBB: s.stackBB });
+        else if (prev && prev.name !== s.name) seatLastStack.delete(s.index);
+      }
+      if (othersRise > 0) potCredit = othersRise >= potCredit * 0.85 ? 0 : potCredit - othersRise;
+
+      const heroRise = lastStackBB - prevPass.stackBB;
+      const inHandOrSettling = table.turn !== 'no-hand' || settlePendingAt > 0;
+      if (inHandOrSettling && heroRise > REBUY_MIN_BB) {
+        // A folded hero cannot be receiving the pot, whatever the credit says.
+        const explained = table.heroFolded ? 0 : Math.min(heroRise, potCredit);
+        potCredit -= explained;
+        const outside = heroRise - explained;
+        if (outside > REBUY_MIN_BB) {
+          recorder.write('rebuy', {
+            addedBB: round2(outside),
+            fromBB: round2(lastStackBB - outside),
+            toBB: round2(lastStackBB),
+            note: settlePendingAt > 0 ? 'top-up while the last hand was settling' : 'top-up during the hand',
+          });
+          logger.warn(
+            `[autopilot] stack rose ${outside.toFixed(1)}bb with no pot to explain it — booked as a top-up, not a result`,
+          );
+          startStackBB += outside;
+          handStartStackBB += outside;
+          push();
+        }
+      }
+    } else {
+      for (const s of table.seats) {
+        if (!s.hero && !s.empty && (s.stackBB > 0 || s.betBB > 0)) seatLastStack.set(s.index, { name: s.name, stackBB: s.stackBB });
+      }
+    }
+    prevPass = { stackBB: lastStackBB, potBB: table.potBB };
+
     // ── Settle the last hand, once its money has stopped moving ───────────
     //
     // Deliberately ahead of the commitment tracking below: when the next hand
@@ -1780,6 +1866,15 @@ async function tick(): Promise<void> {
       // commitment gate keys on it, so a replay without it replays a
       // different gate.
       committedBB: round2(spot.committedBB ?? 0),
+      // The table-history inputs above, so the explanation and the number can
+      // be checked against the same state they came from: the depth the
+      // stack-off band was tiered on, how many raises the pot had seen, how
+      // many opponents had bet or raised this street, whether the opponent
+      // being faced had acted. Null when the history did not know.
+      startEffBB: spot.startEffectiveBB ?? null,
+      preflopRaises: spot.preflopRaises ?? null,
+      streetRaises: spot.streetRaises ?? null,
+      villainActed: spot.villainActedThisStreet ?? null,
       action: decision.action,
       sizeBB: decision.sizeBB,
       equity: round3(decision.equity),
@@ -1911,6 +2006,7 @@ async function tick(): Promise<void> {
       decision.street,
       spot.effectiveStackBB,
       onScreen ?? undefined,
+      table.toCallBB,
     );
 
     // ── Can the size actually be dialled in? ──────────────────────────────
@@ -2025,6 +2121,7 @@ async function tick(): Promise<void> {
             decision.street,
             spot.effectiveStackBB,
             onScreen ?? undefined,
+            table.toCallBB,
           );
         }
       }
@@ -2077,7 +2174,7 @@ async function tick(): Promise<void> {
         tone: 'neutral',
       });
       action = chosen;
-      sizing = describeSizing(action, 0, spot.potBB, decision.street, spot.effectiveStackBB, onScreen ?? undefined);
+      sizing = describeSizing(action, 0, spot.potBB, decision.street, spot.effectiveStackBB, onScreen ?? undefined, table.toCallBB);
     }
 
     // Calling for everything behind is an all-in, whatever the button says.
@@ -2985,6 +3082,25 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
   // total that prices it.
   if (street !== 'preflop' && table.toCallBB > 0) villainBetStreets.add(street);
 
+  // What the table's own hand history knows that hero's vantage does not.
+  //
+  // The effective stack at the deal, from the roster rather than rebuilt from
+  // chips behind plus what the hand has cost — the rebuild reads the wrong
+  // seat once the opponent is all-in. The raise count before the flop, so a
+  // 5-bet is not described and priced as a 3-bet. Opponents' bets and raises
+  // on this street, so a villain raising another villain's bet is a raise and
+  // not "a small bet". And whether the opponent being faced has acted yet, so
+  // the river model does not call hero's first-to-act spot "checked to us".
+  const roster = handHistory.startStacks();
+  const heroStart = roster.get(table.heroIndex) ?? handStartStackBB;
+  const villainStarts = villains.map((v) => roster.get(v.index) ?? 0).filter((v) => v > 0);
+  const startEffectiveBB = heroStart > 0 && villainStarts.length ? round2(Math.min(heroStart, Math.max(...villainStarts))) : undefined;
+  const streetRaises = street === 'preflop' ? undefined : handHistory.streetAggressiveActs(table.heroIndex);
+  const villainActedThisStreet = focus
+    ? handHistory.seatActed(focus.index) ||
+      (table.toCallBB <= 0 && villainPosition !== null && isInPosition(heroPosition, villainPosition, seats))
+    : undefined;
+
   return {
     hero,
     board,
@@ -3033,7 +3149,13 @@ function buildSpot(table: DomTable, settings: AppSettings, heroCards: string[]):
     // Somebody who put money in before the flop and is not driving the action
     // now is a caller — which is what hero raising and being called looks like.
     villainCalledPreflop: street !== 'preflop' && (table.toCallBB === 0 || heroRaisedPreflop),
-    villainAggression: table.toCallBB > 0 ? (raisedOnHero ? 2 : 1) : 0,
+    // Two ways to have been raised: over hero's own bet, or over another
+    // villain's — the second used to read as one bet, bucketed by size.
+    villainAggression: table.toCallBB > 0 ? (raisedOnHero || (streetRaises ?? 0) >= 2 ? 2 : 1) : 0,
+    startEffectiveBB,
+    preflopRaises: handHistory.preflopRaises(),
+    streetRaises,
+    villainActedThisStreet,
     // Counted here, where the price is live and the street is known. A Set, so
     // the several passes hero spends looking at one bet still count it once.
     villainBarrels: villainBetStreets.size,
@@ -3118,6 +3240,7 @@ export async function dryRun(): Promise<{ ok: boolean; message: string; detail: 
     decision.street,
     spot.effectiveStackBB,
     presetsFromLabels(table.presets) ?? undefined,
+    table.toCallBB,
   );
 
   const outcome = await stakeTable.act({

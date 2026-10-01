@@ -3,6 +3,7 @@ import { Sidebar, type RouteId } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { useAppState } from './state/AppStateProvider';
 import { About } from './pages/About';
+import { AiAccess } from './pages/AiAccess';
 import { Autopilot } from './pages/Autopilot';
 import { Browser } from './pages/Browser';
 import { Cards } from './pages/Cards';
@@ -47,6 +48,7 @@ export default function App() {
             {route === 'players' && <Players />}
             {route === 'strategy' && <Strategy />}
             {route === 'lab' && <Lab />}
+            {route === 'ai' && <AiAccess />}
             {route === 'history' && <History />}
             {route === 'console' && <Console />}
             {route === 'settings' && <Settings />}

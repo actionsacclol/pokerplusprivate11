@@ -9,6 +9,7 @@ import type {
   EngineStatus,
   HandRecord,
   LicenseStatus,
+  McpStatus,
   StrategyProfile,
   RunRecord,
   IpcResult,
@@ -154,6 +155,10 @@ declare global {
         status: () => Promise<IpcResult<LicenseStatus>>;
         activate: (key: string) => Promise<IpcResult<LicenseStatus>>;
         deactivate: () => Promise<IpcResult<LicenseStatus>>;
+      };
+      mcp: {
+        status: () => Promise<IpcResult<McpStatus>>;
+        regenerateToken: () => Promise<IpcResult<McpStatus>>;
       };
       ai: {
         explain: (adviceId: string) => Promise<IpcResult<string>>;

@@ -11,7 +11,7 @@
 
 import type { BluffSettings } from '../poker/bluff';
 import type { RakeRule } from '../poker/rake';
-import type { Position } from '../poker/charts';
+import { applyProfileCharts, type Position } from '../poker/charts';
 import { decide, streetOf, type Decision, type RiskStyle, type Spot, type StrategyTuning, type Street } from '../poker/decision';
 import { hashSeed } from './rng';
 import { toCallOf, type Actor, type Hand, type SimAction } from './table';
@@ -46,6 +46,14 @@ export interface HeroConfig {
    * be expected to come in under a simulated one.
    */
   reads?: Map<string, { hands: number; vpip: number | null; pfr: number | null; foldToCbet: number | null }> | null;
+  /**
+   * This hero's own preflop ranges, laid over the shipped charts for its
+   * decisions only. The overlay is global engine state, so the actor applies
+   * it before every solve; with two heroes on paired deals that switches once
+   * per hand. Absent means the shipped charts (the simulator never sees the
+   * served pack).
+   */
+  charts?: Record<string, string> | null;
 }
 
 /** One hero decision, with what the engine saw and said. */
@@ -186,6 +194,7 @@ export function makeHeroActor(cfg: HeroConfig, runSeed: number): HeroActor {
   const trail: HeroDecisionLog[] = [];
   const actor: Actor = (hand, seatIdx) => {
     const seed = hashSeed(runSeed, handNo, decisionNo++, 0x5e0);
+    applyProfileCharts(cfg.charts ?? null);
     const spot = spotFor(hand, seatIdx, cfg, seed);
     const d = decide(spot);
     trail.push({

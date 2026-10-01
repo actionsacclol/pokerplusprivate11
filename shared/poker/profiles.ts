@@ -37,6 +37,11 @@ export function activeProfile(settings: AppSettings): StrategyProfile | null {
 export function tuningFor(settings: AppSettings): StrategyTuning {
   const p = activeProfile(settings);
   if (!p) return tuningForStyle(settings.style);
+  return tuningOfProfile(p);
+}
+
+/** One profile's knobs as the engine reads them, absent knobs at their historical defaults. */
+export function tuningOfProfile(p: StrategyProfile): StrategyTuning {
   return {
     openShift: p.openShift,
     valueGate: p.valueGate,

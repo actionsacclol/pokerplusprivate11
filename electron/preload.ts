@@ -167,6 +167,12 @@ const api = {
     deactivate: () => ipcRenderer.invoke('license:deactivate'),
   },
 
+  /** The MCP server for outside AI clients. */
+  mcp: {
+    status: () => ipcRenderer.invoke('mcp:status'),
+    regenerateToken: () => ipcRenderer.invoke('mcp:regenerateToken'),
+  },
+
   ai: {
     explain: (adviceId: string) => ipcRenderer.invoke('ai:explain', adviceId),
     test: () => ipcRenderer.invoke('ai:test'),

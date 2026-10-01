@@ -12,12 +12,14 @@ import {
   DEFAULT_AUTOPILOT,
   DEFAULT_BLUFF,
   DEFAULT_HUMANIZE,
+  DEFAULT_MCP,
   DEFAULT_SETTINGS,
   DEFAULT_MIX,
   DEFAULT_THOUGHT_HUD,
   PROFILE_LIMITS,
   type AppSettings,
   type BluffSettings,
+  type McpSettings,
   type StrategyProfile,
   type AutopilotSettings,
   type HudSettings,
@@ -25,6 +27,8 @@ import {
   type MixSettings,
 } from '@shared/types';
 import { DEFAULT_ISO_BASE } from '@shared/poker/decision';
+import { applyProfileCharts, validateChartOverrides } from '@shared/poker/charts';
+import { activeProfile } from '@shared/poker/profiles';
 import { resolveClientContext } from './identity';
 import { logger } from './logger';
 
@@ -270,7 +274,11 @@ function mergeProfiles(loaded: unknown): StrategyProfile[] {
     const p = raw as Partial<StrategyProfile>;
     if (typeof p.id !== 'string' || !p.id || p.builtIn) continue;
     const L = PROFILE_LIMITS;
+    // Range overrides: only known slots that parse survive, and a profile with
+    // none of those has no `charts` at all rather than an empty object.
+    const charts = p.charts ? validateChartOverrides(p.charts).accepted : {};
     out.push({
+      ...(Object.keys(charts).length ? { charts } : {}),
       id: p.id,
       name: str(p.name, 'Custom').slice(0, 40),
       openShift: Math.round(num(p.openShift, 0, L.openShift.min, L.openShift.max)),
@@ -293,9 +301,31 @@ function mergeProfiles(loaded: unknown): StrategyProfile[] {
   return out;
 }
 
+/** The MCP server's settings, clamped. The token is kept as written; blank means "issue one". */
+function mergeMcp(loaded: unknown): McpSettings {
+  const d = DEFAULT_MCP;
+  const m = (loaded && typeof loaded === 'object' ? loaded : {}) as Partial<McpSettings>;
+  return {
+    enabled: bool(m.enabled, d.enabled),
+    port: Math.round(num(m.port, d.port, 1024, 65535)),
+    token: str(m.token, d.token).slice(0, 128),
+    allowActions: bool(m.allowActions, d.allowActions),
+    allowStrategyEdits: bool(m.allowStrategyEdits, d.allowStrategyEdits),
+  };
+}
+
+/**
+ * Lay the live profile's ranges over the charts. Called on every load and
+ * every update, so the engine, the fingerprint and the Strategy page never
+ * disagree about which ranges are in force.
+ */
+function syncProfileCharts(s: AppSettings): void {
+  applyProfileCharts(activeProfile(s)?.charts ?? null);
+}
+
 function mergeState(loaded: Partial<AppSettings> | null): AppSettings {
   const d = DEFAULT_SETTINGS;
-  if (!loaded || typeof loaded !== 'object') return { ...d };
+  if (!loaded || typeof loaded !== 'object') return { ...d, mcp: { ...DEFAULT_MCP } };
   return {
     analyseHotkey: str(loaded.analyseHotkey, d.analyseHotkey),
     overlayHotkey: str(loaded.overlayHotkey, d.overlayHotkey),
@@ -346,6 +376,8 @@ function mergeState(loaded: Partial<AppSettings> | null): AppSettings {
 
     strategyProfiles: mergeProfiles(loaded.strategyProfiles),
     activeProfileId: str(loaded.activeProfileId, d.activeProfileId),
+
+    mcp: mergeMcp(loaded.mcp),
 
     launchAtStartup: bool(loaded.launchAtStartup, d.launchAtStartup),
     responsibleUseAccepted: bool(loaded.responsibleUseAccepted, d.responsibleUseAccepted),
@@ -413,6 +445,7 @@ export function load(): AppSettings {
     }
     cached = mergeState(null);
   }
+  syncProfileCharts(cached);
   return cached;
 }
 
@@ -420,6 +453,7 @@ export function update(patch: Partial<AppSettings>): AppSettings {
   const cur = load();
   const next = mergeState({ ...cur, ...patch });
   cached = next;
+  syncProfileCharts(next);
   try {
     const f = file();
     fs.mkdirSync(path.dirname(f), { recursive: true });

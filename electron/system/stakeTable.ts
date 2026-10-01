@@ -26,6 +26,7 @@ import { actionSource, idleSource, type ActionOutcome, type ActionPlan, type Idl
 import type { ActionHumanize } from '@shared/poker/humanize';
 import { FOLD_RE, TABLE_URL_SIGNATURE } from '@shared/stake/labels';
 import { markFoldedByMissingCards } from '@shared/stake/liveness';
+import { DealtRingLock, HandEpoch } from '@shared/stake/dealtRing';
 import { readBlinds, readPot, readPrice, resolveStake, type RememberedStake } from '@shared/stake/price';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
 import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
@@ -120,6 +121,20 @@ const BET_MISS_AFTER = 400;
  * `resolveStake` for the session that made the case.
  */
 let lastStake: RememberedStake | null = null;
+
+/**
+ * Who is in the current hand, held for the hand. See `shared/stake/dealtRing`:
+ * a folded seat's cards are gone and the client's folded marker never matches,
+ * so re-deriving the ring every pass dropped folders and renamed everyone.
+ */
+const ringLock = new DealtRingLock();
+const handEpoch = new HandEpoch();
+/**
+ * The previous pass's board length and Call price, for catching an action bar
+ * that has not caught up with a new street: the turn card is down, every
+ * seat's chips are zero, and the bar still says "Call 3.3" from the flop.
+ */
+let lastPricePass: { boardLen: number; toCall: number } | null = null;
 
 export type ConnectionState = Pick<BrowserStatus, 'connected' | 'frameFound' | 'pageUrl' | 'frameUrl' | 'message'>;
 
@@ -553,6 +568,25 @@ export async function read(heroUsername: string): Promise<DomTable> {
   const isDealtInEarly = (s: RawSeat): boolean =>
     !s.empty && (s.cards.length + s.faceDown > 0 || s.folded || (s.bet ?? 0) > 0);
 
+  // ── Who is in the hand, for the whole hand ──────────────────────────────
+  //
+  // `isDealtInEarly` answers for this pass only, and a folded seat with no
+  // chip in front fails it: the cards are gone and `.folded-cards` has never
+  // matched (see the `folded:` field below). Every seat that has been in the
+  // hand at any point since the deal stays in the ring until the next deal,
+  // so a fold never renumbers anyone. Between hands, when nothing is dealt,
+  // the live test is the right one — the blinds go out before the cards.
+  const anyCardsNow = raw.seats.some((s) => s.cards.length + s.faceDown > 0);
+  const epoch = handEpoch.observe(raw.tableId ?? null, anyCardsNow, raw.board.length);
+  let dealtRing = anyCardsNow
+    ? ringLock.resolve(
+        epoch,
+        ring,
+        raw.seats.map((s, i) => ({ index: i, name: s.name, empty: s.empty, dealtNow: isDealtInEarly(s) })),
+      )
+    : ring.filter((i) => isDealtInEarly(raw.seats[i]));
+  const dealtSet = new Set(dealtRing);
+
   // The chip is a single element that moves around the table rather than a
   // child of the seat it marks, so match it to the nearest seat by distance.
   //
@@ -560,12 +594,14 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // the same as "in the hand" — a player sitting out still has a seat, still
   // has a name on it, and is still the nearest thing to a chip that belongs to
   // the player beside them. Snapping to one loses the whole hand's positions.
+  // "Dealt in" is the locked ring, so a button that has folded keeps the chip
+  // rather than handing it to the small blind beside it.
   if (dealerSeat < 0 && raw.dealerPoint) {
-    const nearest = (eligible: (s: RawSeat) => boolean): number => {
+    const nearest = (eligible: (i: number) => boolean): number => {
       let best = -1;
       let bestDist = Infinity;
       for (let i = 0; i < raw.seats.length; i++) {
-        if (!eligible(raw.seats[i])) continue;
+        if (!eligible(i)) continue;
         const dx = raw.seats[i].x - raw.dealerPoint!.x;
         const dy = raw.seats[i].y - raw.dealerPoint!.y;
         const d = Math.hypot(dx, dy);
@@ -577,8 +613,8 @@ export async function read(heroUsername: string): Promise<DomTable> {
       return best;
     };
 
-    const best = nearest(isDealtInEarly);
-    const fallback = best >= 0 ? best : nearest((s) => !s.empty);
+    const best = nearest((i) => dealtSet.has(i));
+    const fallback = best >= 0 ? best : nearest((i) => !raw.seats[i].empty);
     if (fallback >= 0) {
       dealerSeat = fallback;
       dealerVia = best >= 0 ? 'chip position' : 'chip position, nearest occupied seat';
@@ -591,7 +627,7 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // it. Only usable before the flop, because the client clears the bets after.
   if (dealerSeat < 0 && bigBlind > 0 && raw.board.length === 0) {
     const near = (a: number, b: number): boolean => Math.abs(a - b) < b * 0.01 + 1e-9;
-    const ringDealt = ring.filter((i) => isDealtInEarly(raw.seats[i]));
+    const ringDealt = dealtRing;
     const sbRing = ringDealt.findIndex((i) => near(num(raw.seats[i].bet), smallBlind));
     if (sbRing >= 0 && ringDealt.length >= 2) {
       // Heads-up inverts this — the button posts the small blind — but in both
@@ -609,8 +645,7 @@ export async function read(heroUsername: string): Promise<DomTable> {
 
   // Dealt in, not merely seated: a folded player still holds their position,
   // but someone sitting out was never in the hand and must not shift everyone
-  // else's position by one.
-  let dealtRing = ring.filter((i) => isDealtInEarly(raw.seats[i]));
+  // else's position by one. The ring itself was resolved above, for the hand.
   if (dealtRing.length < 2) {
     dealtRing = ring.filter((i) => !raw.seats[i].empty);
   }
@@ -745,6 +780,33 @@ export async function read(heroUsername: string): Promise<DomTable> {
   });
   const toCall = price.toCall;
   if (price.blocking) blocking = price.blocking;
+
+  // ── A price the last street left behind ─────────────────────────────────
+  //
+  // One pass is one DOM read, but the client updates the board, the chips and
+  // the action bar at different instants. The turn card down, every seat's
+  // chips swept to zero, and the bar still reading the flop's "Call 3.3" is a
+  // real snapshot the loop once solved and logged as a second call — never
+  // pressed, because the re-read before the click had moved on, but on the
+  // record as a decision. Not a fault to stop on: the next pass has the new
+  // bar. So it is simply not our turn yet, and the frame says so.
+  const chipsAllZero = raw.seats.every((s) => num(s.bet) <= 0);
+  if (
+    turn === 'ours' &&
+    price.source === 'call-button' &&
+    toCall > 0 &&
+    chipsAllZero &&
+    lastPricePass !== null &&
+    raw.board.length > lastPricePass.boardLen &&
+    Math.abs(toCall - lastPricePass.toCall) <= toCall * 0.001
+  ) {
+    warnings.push(
+      `The action bar still reads Call ${toCall} from the previous street while every seat's chips are zero — ` +
+        'waiting for it to catch up with the new board.',
+    );
+    turn = 'unknown';
+  }
+  lastPricePass = { boardLen: raw.board.length, toCall };
 
   // The client's readout already contains the current street's bets, so adding
   // them counted the street twice — a doubled pot preflop. See readPot.

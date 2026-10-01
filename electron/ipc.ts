@@ -47,6 +47,7 @@ import * as recorder from './system/recorder';
 import * as hotkeys from './system/hotkeys';
 import * as history from './system/handHistory';
 import * as license from './system/license';
+import * as mcp from './system/mcp';
 import * as runHistory from './system/runHistory';
 import { logger } from './system/logger';
 import * as overlay from './system/overlay';
@@ -287,7 +288,9 @@ export function registerIpc(onHotkeysChanged: () => void): void {
       // holding a billable credential. Nothing else about the settings is
       // sensitive, so only these two fields are withheld.
       if (mainWindowId === null || event.sender.id === mainWindowId) return ok(s);
-      return ok({ ...s, anthropicApiKey: '', openaiApiKey: '' });
+      // The MCP bearer token is a credential too: whoever holds it can read
+      // the table and, if the user allowed it, press the buttons.
+      return ok({ ...s, anthropicApiKey: '', openaiApiKey: '', mcp: { ...s.mcp, token: '' } });
     }),
   );
 
@@ -297,6 +300,7 @@ export function registerIpc(onHotkeysChanged: () => void): void {
       const next = store.update(patch);
 
       if (before.launchAtStartup !== next.launchAtStartup) startup.applyLaunchAtStartup(next.launchAtStartup);
+      if (before.mcp.enabled !== next.mcp.enabled || before.mcp.port !== next.mcp.port) void mcp.applySettings();
       if (before.analyseHotkey !== next.analyseHotkey || before.overlayHotkey !== next.overlayHotkey) applyHotkeys();
       if (before.autoWatch !== next.autoWatch || before.autoWatchIntervalMs !== next.autoWatchIntervalMs) {
         engine.restartWatch();
@@ -716,6 +720,16 @@ export function registerIpc(onHotkeysChanged: () => void): void {
   // every window's copy of the settings is refreshed by the same write. A second
   // path that updated the store without refreshing the renderer is precisely how
   // the header came to show one profile while the engine played another.
+
+  // ── AI access (MCP) ─────────────────────────────────────────────────────
+  ipcMain.handle('mcp:status', () => guard('mcp:status', () => ok(mcp.status())));
+
+  ipcMain.handle('mcp:regenerateToken', () =>
+    guard('mcp:regenerateToken', async () => {
+      await mcp.regenerateToken();
+      return ok(mcp.status(), 'New token issued — every connected client needs the new one.');
+    }),
+  );
 
   // ── Licence ─────────────────────────────────────────────────────────────
   ipcMain.handle('license:status', () =>

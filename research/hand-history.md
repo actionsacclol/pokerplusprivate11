@@ -23,10 +23,38 @@ stack and face-up cards on every pass; this turns that stream into hands.
 | `hand-start` | cards appear | `hand`, `button`, `seats[]` (seat, name, position, stack at the deal blinds included, hero, dealer) |
 | `act` | each inferred action | `street`, `seat`, `name`, `action` (POST/FOLD/CHECK/CALL/BET/RAISE/ALL-IN), `amountBB` added, `toBB` street total, `potBB` before the action, `thinkMs` when the clock was seen, `via` |
 | `cards` | a villain's hole cards become visible | `seat`, `name`, `cards` |
-| `hand-end` | the pot is cleared (or the next deal, or the stop) | `board`, `potBB` (largest read), `results[]` (every seat's stack delta), `rakeBB` when every seat was readable at both ends and the award was seen, `winners`, `closedBy` |
+| `hand-end` | the pot is cleared (or the next deal, or the stop) | `board`, `potBB` (largest read — a display figure, uncalled excess included), `matchedPotBB` (what was actually contested, null when a stack could not be read), `results[]` (every seat's stack delta net of `fundedBB`, money that arrived mid-hand from outside), `rakeBB` when every seat was readable at both ends and the award was seen, `winners`, `closedBy` |
 
 Everything is in big blinds. `hand` numbers are the builder's own and run
 across sit-outs, so they exceed the hero's `hand.n`; join on time.
+
+### Rules added 2026-09-28 (from the evidence handoff)
+
+- **An all-in seat never acts.** Chips appearing in front of it are the pot
+  or a side pot coming back. A side pot paid while a bigger pot was still on
+  display used to be written as a river `ALL-IN` by its winner.
+- **A fold marker on a seat that cannot fold is a muck**, and nothing is
+  written: the seat is all-in, has shown cards, or river betting has closed
+  with it level. The reader marks a villain folded the moment its cards
+  vanish while hero holds two, which is also what losing a showdown looks
+  like; that produced "hero FOLD" after hero had paid a river call.
+- **Funding.** Chips behind only fall during a live hand, except when the
+  displayed pot falls by at least as much (the award merging, an uncalled
+  bet returning). A rise the pot does not cover is outside money: it is
+  accumulated as `fundedBB` on the seat and taken out of its `deltaBB`. The
+  client's automatic top-up lands exactly here. A top-up that lands on the
+  same read as the opponent's award is not caught by the builder; the hero
+  ledger's own detector (autopilot `rebuy`, note "top-up during the hand")
+  covers hero for that case using the other seats' rises.
+- **The "chips ≈ pot means award" fallback now also needs the pot not to
+  have grown.** It keyed on the seat's clock marker, which this client never
+  sets, so any opening bet of most of the pot by a level seat was swallowed
+  as the award. A bet grows the displayed pot by about its size; an award
+  does not. Unvalidated against the 38-session replay yet — re-run it.
+- **Counters the engine now reads live:** `preflopRaises()`,
+  `streetAggressiveActs(heroSeat)`, `seatActed(seat)`, `startStacks()`.
+  They feed the decision record's `preflopRaises`, `streetRaises`,
+  `villainActed` and `startEffBB`.
 
 ## How actions are inferred, and `via`
 

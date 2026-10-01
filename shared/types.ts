@@ -696,7 +696,13 @@ export type PokerEvent =
   /** The autopilot acted, or stopped. Pushed rather than polled so a halt is immediate. */
   | { type: 'autopilot'; state: AutopilotState }
   /** A line of the autopilot's reasoning, for the thought console. */
-  | { type: 'thought'; thought: AutopilotThought };
+  | { type: 'thought'; thought: AutopilotThought }
+  /**
+   * The settings changed somewhere other than this window — an AI client
+   * activating a profile, say. Pushed so no page keeps a stale copy that a
+   * later save would write back over the change.
+   */
+  | { type: 'settings'; settings: AppSettings };
 
 // ── Hand history ──────────────────────────────────────────────────────────
 
@@ -809,6 +815,67 @@ export interface StrategyProfile {
    * Requires `useOpponentReads` as well. Absent means 0.
    */
   exploit?: number;
+  /**
+   * Preflop ranges of the user's own, laid over the charts in force while this
+   * profile is live. Keyed by chart slot (see `CHART_KEYS` in
+   * shared/poker/charts.ts), valued by range notation ("22+, A2s+, KTs+,
+   * AJo:0.5"). A slot not listed keeps the served or shipped chart. Absent on
+   * every profile saved before 2026-09-28. Written mostly by an AI through the
+   * MCP tools; validated on the way in, and part of the strategy hash.
+   */
+  charts?: Record<string, string>;
+}
+
+// ── AI access (MCP) ───────────────────────────────────────────────────────
+
+/**
+ * The Model Context Protocol server the app can run for an outside AI: Cursor,
+ * Claude Code, Claude Desktop, Codex or anything else that speaks MCP.
+ *
+ * Off by default. Local only — it binds 127.0.0.1 and refuses any request
+ * without the bearer token, which the AI Access page shows and can rotate.
+ * Reading the table, solving spots and authoring strategies need nothing else;
+ * pressing buttons and starting the autopilot additionally need `allowActions`
+ * and a licence, because those move money.
+ */
+export interface McpSettings {
+  enabled: boolean;
+  port: number;
+  /** Bearer token. Generated on first use; blank means "make one". */
+  token: string;
+  /** May a connected AI fold, call, bet, raise and start or stop the autopilot. */
+  allowActions: boolean;
+  /** May a connected AI create, edit, delete and activate strategy profiles. */
+  allowStrategyEdits: boolean;
+}
+
+export const DEFAULT_MCP: McpSettings = {
+  enabled: false,
+  port: 47331,
+  token: '',
+  allowActions: false,
+  allowStrategyEdits: true,
+};
+
+/** What the AI Access page shows about the server. */
+export interface McpStatus {
+  enabled: boolean;
+  listening: boolean;
+  port: number;
+  /** The endpoint an HTTP-capable client connects to. */
+  url: string;
+  /** The stdio bridge script, for clients that only spawn a command. */
+  bridgePath: string;
+  token: string;
+  /** Requests handled since the app started. */
+  calls: number;
+  lastCallAt: number | null;
+  /** The client's self-reported name from its initialize handshake. */
+  lastClient: string | null;
+  /** Why the server is not listening, when it should be. */
+  error: string | null;
+  allowActions: boolean;
+  allowStrategyEdits: boolean;
 }
 
 /**
@@ -1138,6 +1205,9 @@ export interface AppSettings {
   strategyProfiles: StrategyProfile[];
   activeProfileId: string;
 
+  /** The MCP server for outside AI clients. See `McpSettings`. */
+  mcp: McpSettings;
+
   launchAtStartup: boolean;
   responsibleUseAccepted: boolean;
   onboardingComplete: boolean;
@@ -1191,6 +1261,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // better at both a loose and a tight pool. Changed 2.6.0; every earlier
   // install keeps whatever it had, and the Strategy page offers the switch.
   activeProfileId: 'aggressive',
+
+  mcp: { ...DEFAULT_MCP },
 
   launchAtStartup: false,
   responsibleUseAccepted: false,

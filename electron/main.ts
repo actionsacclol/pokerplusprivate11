@@ -7,6 +7,7 @@ import * as engine from './system/engine';
 import * as history from './system/handHistory';
 import * as hotkeys from './system/hotkeys';
 import * as license from './system/license';
+import * as mcp from './system/mcp';
 import { resolveClientContext } from './system/identity';
 import { migrateUserData } from './system/migrate';
 import { logger } from './system/logger';
@@ -171,6 +172,14 @@ async function bootstrap(): Promise<void> {
     () => store.load(),
     (thought) => broadcast({ type: 'thought', thought }),
   );
+
+  // AI access: the MCP server for Cursor, Claude, Codex and the like. Off
+  // unless the user switched it on; local only either way.
+  mcp.init(
+    () => store.load(),
+    (settings) => broadcast({ type: 'settings', settings }),
+  );
+  void mcp.applySettings();
 
   const state = store.load();
   startup.applyLaunchAtStartup(state.launchAtStartup);
@@ -343,6 +352,7 @@ app.on('before-quit', () => {
   step('closing the advice HUD', () => overlay.destroy());
   step('closing the thought console', () => thoughtHud.destroy());
   step('releasing hotkeys', () => hotkeys.unregister());
+  step('closing the AI access server', () => void mcp.stop());
   step('closing the table connection', () => stakeTable.disconnect());
   step('engine shutdown', () => engine.shutdown());
   step('Discord presence', () => discord.stopRuntimeState());

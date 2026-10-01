@@ -179,10 +179,140 @@ function cached(key: string, build: () => Range): Range {
 
 let packCharts: Record<string, string> | null = null;
 let packVersion = '';
+/**
+ * The live profile's own ranges, above the pack. A user (or their AI, through
+ * the MCP tools) can write any slot in `CHART_KEYS`; whatever they do not
+ * write keeps the served or shipped chart. Set by the settings store whenever
+ * the active profile changes, so the engine, the fingerprint and the Strategy
+ * page all see the same ranges.
+ */
+let profileCharts: Record<string, string> | null = null;
+/**
+ * The object the overlay was last applied from, by identity. The simulator
+ * and the replay switch overlays per hero, per decision; re-parsing and
+ * clearing the cache on every call would be most of the work, so the same
+ * object twice in a row is a no-op.
+ */
+let profileChartsSource: unknown = null;
 
 /** The notation actually in force for a chart slot. */
 function notation(key: string, shipped: string): string {
-  return packCharts?.[key] ?? shipped;
+  return profileCharts?.[key] ?? packCharts?.[key] ?? shipped;
+}
+
+/**
+ * Every chart slot a profile may override, with what it is for. The slot names
+ * are the same ones the served pack uses, so the guide, the validator and the
+ * fingerprint all speak of one thing.
+ */
+export const CHART_KEYS: ReadonlyArray<{ key: string; what: string }> = [
+  { key: 'rfi:0', what: 'Open-raise with 0 players behind (the button). About 45% of hands.' },
+  { key: 'rfi:1', what: 'Open-raise with 1 behind (cutoff). About 27%.' },
+  { key: 'rfi:2', what: 'Open-raise with 2 behind (hijack). About 21%.' },
+  { key: 'rfi:3', what: 'Open-raise with 3 behind (lojack). About 17%.' },
+  { key: 'rfi:4', what: 'Open-raise with 4 behind. About 15%.' },
+  { key: 'rfi:5', what: 'Open-raise with 5 behind. About 14%.' },
+  { key: 'rfi:6', what: 'Open-raise with 6 behind. About 13%.' },
+  { key: 'rfi:7', what: 'Open-raise with 7 behind. About 12%.' },
+  { key: 'rfi:8', what: 'Open-raise with 8 behind (full-ring UTG). About 11%.' },
+  { key: 'rfi:SB', what: 'Small blind open-raise when folded to it (raise or fold).' },
+  { key: 'vsr:IP:3b-value', what: '3-bet for value in position against one raise.' },
+  { key: 'vsr:IP:3b-bluff', what: '3-bet bluffs in position. This pool folds to 3-bets only 22-27%, so keep it near empty.' },
+  { key: 'vsr:IP:call', what: 'Flat a raise in position with only the blinds behind (the button).' },
+  { key: 'vsr:IP+1:call', what: 'Flat a raise in position with one live seat behind.' },
+  { key: 'vsr:IP+2:call', what: 'Flat a raise in position with two or more behind. Shipped empty: raise or fold.' },
+  { key: 'vsr:OOP:3b-value', what: '3-bet for value out of position (not the blinds).' },
+  { key: 'vsr:OOP:3b-bluff', what: '3-bet bluffs out of position.' },
+  { key: 'vsr:OOP:call', what: 'Flat a raise out of position, no live seats behind.' },
+  { key: 'vsr:OOP+1:call', what: 'Flat a raise out of position with one live seat behind.' },
+  { key: 'vsr:OOP+2:call', what: 'Flat a raise out of position with two or more behind. Shipped empty.' },
+  { key: 'vsr:BB:3b-value', what: 'Big blind 3-bet for value.' },
+  { key: 'vsr:BB:3b-bluff', what: 'Big blind 3-bet bluffs.' },
+  { key: 'vsr:BB:call', what: 'Big blind defend by calling (blindDefence 0; the wider tiers are built in).' },
+  { key: 'vsr:SB:3b-value', what: 'Small blind 3-bet for value.' },
+  { key: 'vsr:SB:3b-bluff', what: 'Small blind 3-bet bluffs.' },
+  { key: 'vsr:SB:call', what: 'Small blind flat (blindDefence 0).' },
+  { key: 'vs3b:4b', what: '4-bet after opening and being 3-bet. Value only in the shipped chart.' },
+  { key: 'vs3b:call', what: 'Call a 3-bet after opening.' },
+];
+
+/** Is this a slot a profile may write? */
+export function isChartKey(key: string): boolean {
+  return CHART_KEYS.some((c) => c.key === key);
+}
+
+/**
+ * Check a set of overrides the way the store will keep them: known slots,
+ * notation that parses, nothing absurdly long. An empty string is accepted
+ * and means "no hands" — the shipped charts use it too.
+ */
+export function validateChartOverrides(charts: unknown): {
+  accepted: Record<string, string>;
+  rejected: Array<{ key: string; reason: string }>;
+} {
+  const accepted: Record<string, string> = {};
+  const rejected: Array<{ key: string; reason: string }> = [];
+  if (!charts || typeof charts !== 'object') return { accepted, rejected };
+  for (const [key, value] of Object.entries(charts as Record<string, unknown>)) {
+    if (!isChartKey(key)) {
+      rejected.push({ key, reason: 'not a chart slot — see CHART_KEYS' });
+      continue;
+    }
+    if (typeof value !== 'string') {
+      rejected.push({ key, reason: 'the notation must be a string' });
+      continue;
+    }
+    if (value.length > 2000) {
+      rejected.push({ key, reason: 'longer than 2000 characters' });
+      continue;
+    }
+    // Token by token, because the parser skips what it does not recognise: a
+    // whole notation of typos would otherwise "parse" to no hands at all and
+    // quietly play as an empty range.
+    const bad = value
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .find((tok) => {
+        try {
+          return parseRange(tok).weights.size === 0;
+        } catch {
+          return true;
+        }
+      });
+    if (bad !== undefined) {
+      rejected.push({ key, reason: `unrecognised hand "${bad}" — write hands like 22+, A2s+, KTs+, AJo:0.5` });
+      continue;
+    }
+    accepted[key] = value.trim();
+  }
+  return { accepted, rejected };
+}
+
+/**
+ * Lay the live profile's ranges over the pack (or clear with null). Returns
+ * how many slots are in force. Every entry is expected to have passed
+ * `validateChartOverrides` already; anything that still fails to parse is
+ * dropped rather than allowed to take the engine down.
+ */
+export function applyProfileCharts(charts: Record<string, string> | null | undefined): number {
+  const source = charts ?? null;
+  if (source === profileChartsSource) return profileChartCount();
+  profileChartsSource = source;
+  if (!charts || typeof charts !== 'object') {
+    if (profileCharts !== null) rfiCache.clear();
+    profileCharts = null;
+    return 0;
+  }
+  const { accepted } = validateChartOverrides(charts);
+  profileCharts = Object.keys(accepted).length > 0 ? accepted : null;
+  rfiCache.clear();
+  return Object.keys(accepted).length;
+}
+
+/** How many profile slots are in force right now. */
+export function profileChartCount(): number {
+  return profileCharts ? Object.keys(profileCharts).length : 0;
 }
 
 /**
@@ -233,6 +363,40 @@ export function strategyPackVersion(): string {
  * Built from the pack overlay when one is in force, so a served chart change
  * moves the hash exactly as a shipped one does.
  */
+/**
+ * The charts this build ships with, by slot — the starting point a strategy
+ * author edits from. Deliberately the SHIPPED notation and never the served
+ * pack's: the pack is watermarked per licence, and handing it out through a
+ * tool would make leaking it a copy-paste.
+ */
+export function shippedCharts(): Record<string, string> {
+  const out: Record<string, string> = {
+    'rfi:SB': SB_RFI,
+    'vsr:IP:3b-value': THREE_BET_VALUE_IP,
+    'vsr:IP:3b-bluff': THREE_BET_BLUFF_IP,
+    'vsr:IP:call': CALL_IP,
+    'vsr:IP+1:call': CALL_IP_ONE_BEHIND,
+    'vsr:IP+2:call': CALL_IP_MANY_BEHIND,
+    'vsr:OOP:3b-value': THREE_BET_VALUE_OOP,
+    'vsr:OOP:3b-bluff': THREE_BET_BLUFF_OOP,
+    'vsr:OOP:call': CALL_OOP,
+    'vsr:OOP+1:call': CALL_IP_ONE_BEHIND,
+    'vsr:OOP+2:call': CALL_IP_MANY_BEHIND,
+    'vsr:BB:3b-value': THREE_BET_VALUE_BB,
+    'vsr:BB:3b-bluff': THREE_BET_BLUFF_BB,
+    'vsr:BB:call': CALL_BB,
+    'vsr:SB:3b-value': THREE_BET_VALUE_SB,
+    'vsr:SB:3b-bluff': THREE_BET_BLUFF_SB,
+    'vsr:SB:call': CALL_SB,
+    'vs3b:4b': VS3B_FOUR_BET,
+    'vs3b:call': VS3B_CALL,
+  };
+  RFI_NOTATION.forEach((r, i) => {
+    out[`rfi:${i}`] = r;
+  });
+  return out;
+}
+
 export function chartFingerprint(): string {
   const shipped: Record<string, string> = {
     'rfi:SB': SB_RFI,
@@ -659,6 +823,13 @@ export interface VillainRangeInput {
    */
   ignoreStreetAction?: boolean;
   /**
+   * Whether the opponent has acted on this street. With no bet live and this
+   * explicitly false, the river's "they checked, so no AA/KK" subtraction is
+   * skipped: hero is first to act and villain has said nothing yet. Absent
+   * keeps the subtraction, as every caller before 2026-09-28 got.
+   */
+  villainChecked?: boolean;
+  /**
    * What this particular player has actually been doing, when enough of them
    * has been seen to mean anything.
    *
@@ -881,6 +1052,10 @@ export function estimateVillainRange(input: VillainRangeInput): Range {
   }
   // Checked to us — they still hold their whole continuing range, minus the
   // very top of it on later streets where they would nearly always bet.
-  if (street === 'river') return subtractRange(base, parseRange('AA, KK'), 'Checked river');
+  //
+  // Only when they actually checked. Hero first to act on the river sees no
+  // bet either, and the subtraction was applied there too, labelled "Checked
+  // river" on a decision made before villain had done anything.
+  if (street === 'river' && input.villainChecked !== false) return subtractRange(base, parseRange('AA, KK'), 'Checked river');
   return base;
 }

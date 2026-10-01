@@ -8,7 +8,7 @@
  */
 
 import { RANKS, rankOf, suitOf, type Card } from './cards';
-import { categoryOf, evaluate, FLUSH, HIGH_CARD, PAIR, STRAIGHT, TWO_PAIR } from './evaluator';
+import { categoryOf, evaluate, FLUSH, FULL_HOUSE, HIGH_CARD, PAIR, QUADS, STRAIGHT, TRIPS, TWO_PAIR } from './evaluator';
 
 export interface HandStrength {
   /** Packed evaluator score for hero's best five. */
@@ -20,6 +20,21 @@ export interface HandStrength {
   madeStrength: number;
   /** Hero uses at least one hole card in their best five. */
   usesHoleCards: boolean;
+  /**
+   * The made hand is hero's, not the board's.
+   *
+   * True when hero's hole cards lift the hand above what the board makes on
+   * its own, or hold a rank the made hand is built from: the paired rank, the
+   * trips, either pair of a two-pair, a boat's trips or pair, the quads. False
+   * for KhTh on AhAdQd — the aces are the board's, hero has king high — which
+   * used to be labelled "Top pair, top kicker" and, worse, matched the
+   * `/^Top pair/` test two stack-off gates run on the label. Three hands in
+   * one week's audit passed those gates holding nothing but a kicker.
+   *
+   * `usesHoleCards` is the weaker river-only test (a kicker satisfies it);
+   * this one answers "is there a hand here", on every street.
+   */
+  madeWithHoleCards: boolean;
   flushDraw: 'none' | 'backdoor' | 'draw' | 'nut-draw';
   straightDraw: 'none' | 'gutshot' | 'open-ended';
   /** Hole cards that beat every board card. */
@@ -136,10 +151,13 @@ export function analyseStrength(hero: Card[], board: Card[]): HandStrength {
     usesHoleCards = evaluate(board, 5) < score;
   }
 
+  const madeWithHoleCards = madeByHero(hero, board, score, category);
+
   const label = describe(hero, board, score, category, {
     flushDraw,
     straightDraw,
     usesHoleCards,
+    madeWithHoleCards,
     overcards,
   });
 
@@ -149,12 +167,61 @@ export function analyseStrength(hero: Card[], board: Card[]): HandStrength {
     label,
     madeStrength: strengthOf(category, score, board),
     usesHoleCards,
+    madeWithHoleCards,
     flushDraw,
     straightDraw,
     overcards,
     outs: outCards.length,
     outCards,
   };
+}
+
+/**
+ * What the board makes by itself: rank multiplicities before the river, the
+ * evaluator once five cards are down and a straight or flush is possible.
+ */
+function boardCategory(board: Card[]): number {
+  if (board.length < 3) return -1;
+  if (board.length === 5) return categoryOf(evaluate(board, 5));
+  const counts = new Map<number, number>();
+  for (const c of board) counts.set(rankOf(c), (counts.get(rankOf(c)) ?? 0) + 1);
+  let pairs = 0;
+  let trips = false;
+  let quads = false;
+  for (const n of counts.values()) {
+    if (n === 4) quads = true;
+    else if (n === 3) trips = true;
+    else if (n === 2) pairs++;
+  }
+  if (quads) return QUADS;
+  if (trips) return TRIPS;
+  if (pairs >= 2) return TWO_PAIR;
+  if (pairs === 1) return PAIR;
+  return HIGH_CARD;
+}
+
+/** See `HandStrength.madeWithHoleCards`. */
+function madeByHero(hero: Card[], board: Card[], score: number, category: number): boolean {
+  if (board.length < 3) return true;
+  const onBoard = boardCategory(board);
+  if (category > onBoard) return true;
+  if (category === HIGH_CARD) return false;
+  const heroRanks = hero.map(rankOf);
+  const a = (score >> 16) & 0xf;
+  const b = (score >> 12) & 0xf;
+  switch (category) {
+    case PAIR:
+    case TRIPS:
+    case QUADS:
+      return heroRanks.includes(a);
+    case TWO_PAIR:
+    case FULL_HOUSE:
+      return heroRanks.includes(a) || heroRanks.includes(b);
+    default:
+      // A straight or flush the board also makes: hero's is a hand of their
+      // own only when it beats the board's.
+      return board.length === 5 ? evaluate(board, 5) < score : true;
+  }
 }
 
 function describe(
@@ -166,6 +233,7 @@ function describe(
     flushDraw: HandStrength['flushDraw'];
     straightDraw: HandStrength['straightDraw'];
     usesHoleCards: boolean;
+    madeWithHoleCards: boolean;
     overcards: number;
   },
 ): string {
@@ -189,14 +257,23 @@ function describe(
 
   let made: string;
   const boardRanks = distinctRanks(board);
+  const heroHigh = RANKS[Math.max(...hero.map(rankOf))];
 
   if (category > TWO_PAIR) {
     made = MADE_LABELS[category];
     if (!extra.usesHoleCards) made = `${made} (playing the board)`;
+    else if (!extra.madeWithHoleCards) made = `${made} on the board, ${heroHigh} high`;
   } else if (category === TWO_PAIR) {
     const hi = (score >> 16) & 0xf;
     const lo = (score >> 12) & 0xf;
-    made = `Two pair, ${RANKS[hi]}s and ${RANKS[lo]}s`;
+    // Both pairs on the board and neither in hero's hand: hero has a kicker,
+    // not two pair, and the label must not say otherwise.
+    made = extra.madeWithHoleCards ? `Two pair, ${RANKS[hi]}s and ${RANKS[lo]}s` : `${heroHigh} high on a double-paired board`;
+  } else if (category === PAIR && !extra.madeWithHoleCards) {
+    // The pair is the board's. KhTh on AhAdQd is king high, whatever the
+    // evaluator's pair slot says, and calling it "Top pair, top kicker" put a
+    // kicker through the stack-off gates as a made hand.
+    made = `${heroHigh} high on a paired board`;
   } else if (category === PAIR) {
     const paired = (score >> 16) & 0xf;
     const kicker = (score >> 12) & 0xf;
