@@ -1,0 +1,61 @@
+sessions: 114   duplicates across sources: 0
+
+user | appVersion | strategyHash | bluff | reads               sess  hands    r1    netBB  bb/100 noEnd seatLost foldOnlyBad  heroes / stakes / styles / dates
+Alnsolis | ? | ? | null | -                                       1      3     3     -0.5   -16.7     0        0         0/2  Alnsolis | undefined:3 | balanced | 09-11..09-11
+Alnsolis | ? | ? | null | reads                                   4    135   135     19.0    14.1     0        0        1/85  Alnsolis | 0.01/0.02:135 | balanced | 09-11..09-13
+Alnsolis | 1.8.0 | ? | null | -                                  17      2     2     -0.5   -25.0     0        0         0/2  Alnsolis | undefined:2 | balanced | 09-10..09-16
+Alnsolis | 1.8.0 | 1a59b7b382dba1d6 | null | reads                3    161   161     62.5    38.8     0        0       0/112  Alnsolis | 0.01/0.02:161 | balanced | 09-13..09-13
+Alnsolis | 1.8.0 | 31db232965c4a700 | null | -                    1      4     4    -48.5 -1212.5     0        0         1/4  Alnsolis | 0.01/0.02:4 | balanced | 09-10..09-10
+Alnsolis | 1.8.0 | 3eeee7b74d22751d | null | reads                2    257   257   -183.0   -71.2     0        0       2/177  Alnsolis | 0.01/0.02:257 | balanced | 09-10..09-12
+Alnsolis | 1.8.0 | 4d09879683a86a54 | null | reads                2    237   237   -156.0   -65.8     0        0       0/190  Alnsolis | 0.01/0.02:237 | balanced | 09-12..09-12
+Alnsolis | 1.8.0 | 5c54b3bf4bf3d1f0 | null | reads                1    111   111     53.0    47.7     0        0        0/91  Alnsolis | 0.01/0.02:111 | balanced | 09-14..09-14
+Alnsolis | 1.8.0 | 61431124d09e9dd5 | null | reads                2    287   287    -23.5    -8.2     0        0       1/222  Alnsolis | 0.01/0.02:287 | balanced | 09-15..09-15
+Alnsolis | 1.8.0 | 65a19b64c65e232f | null | reads                6    671   671    110.0    16.4     0        0       0/487  Alnsolis | 0.01/0.02:671 | balanced | 09-10..09-12
+Alnsolis | 1.8.0 | 665bcc51969faca2 | null | reads                2    277   277    -72.5   -26.2     0        0       0/207  Alnsolis | 0.01/0.02:277 | balanced | 09-14..09-14
+Alnsolis | 1.8.0 | 72533ac175115816 | null | -                    1      1     1      0.0     0.0     0        0         0/1  Alnsolis | 0.01/0.02:1 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | 7e72c7bb8da89e6f | null | reads                2     20    20    -13.0   -65.0     0        0        0/16  Alnsolis | 0.01/0.02:20 | balanced | 09-14..09-14
+Alnsolis | 1.8.0 | 84b766a0bf5602a9 | null | reads                4    118   118    -32.0   -27.1     0        0        0/85  Alnsolis | 0.01/0.02:118 | balanced | 09-10..09-13
+Alnsolis | 1.8.0 | a4877289786f2eb9 | null | reads               28   1124  1124    299.1    26.6     0        0       2/824  Alnsolis | 0.01/0.02:1015,0.1/0.2:109 | balanced | 09-10..09-12
+Alnsolis | 1.8.0 | a96d2c7d86160768 | null | reads                2     72    72    -49.0   -68.1     0        0        0/49  Alnsolis | 0.01/0.02:72 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | ba7f7808f530f155 | null | reads                1     59    59    -38.5   -65.3     0        0        0/44  Alnsolis | 0.01/0.02:59 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | bcdafed86f15150f | null | reads                3    480   480    -49.0   -10.2     0        0       0/383  Alnsolis | 0.01/0.02:480 | balanced | 09-14..09-14
+Alnsolis | 1.8.0 | bdb3deb3f444422b | null | reads                1    124   124    -65.5   -52.8     0        0        0/84  Alnsolis | 0.01/0.02:124 | balanced | 09-14..09-14
+Alnsolis | 1.8.0 | bf5b26c45f49e49a | null | reads                1     83    83   -100.0  -120.5     0        0        0/66  Alnsolis | 0.01/0.02:83 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | d05a214ee8399377 | null | -                    1     99    99    110.0   111.1     0        0        0/76  Alnsolis | 0.01/0.02:99 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | d78f39b7ef9a834f | null | reads                1    102   102     11.5    11.3     0        0        0/70  Alnsolis | 0.01/0.02:102 | balanced | 09-15..09-15
+Alnsolis | 1.8.0 | ddf9b5fae23606fa | null | reads                2    146   146    -83.0   -56.8     0        0        0/98  Alnsolis | 0.01/0.02:146 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | e5715b5e6635b9eb | null | reads                5    930   930    -45.0    -4.8     0        0       0/705  Alnsolis | 0.01/0.02:930 | balanced | 09-15..09-16
+Alnsolis | 1.8.0 | e9aa396d6bd87391 | null | reads                1      8     8     -3.5   -43.8     0        0         0/5  Alnsolis | 0.01/0.02:8 | balanced | 09-11..09-11
+Alnsolis | 1.8.0 | ebaaebb4e13d981e | null | reads                1     24    24    -45.0  -187.5     0        0        0/18  Alnsolis | 0.01/0.02:24 | balanced | 09-14..09-14
+Alnsolis | 2.5.0 | 110010f4986d1ac7 | null | reads                1    171   171    142.0    83.0     0        0       0/135  Alnsolis | 0.01/0.02:171 | balanced | 09-17..09-17
+Alnsolis | 2.5.0 | 27cbbd5aea1ac26e | null | reads                1     21    21      7.5    35.7     0        0         0/8  Alnsolis | 0.01/0.02:21 | balanced | 09-18..09-18
+Alnsolis | 2.5.0 | 28d9991d29bd2729 | null | reads                3    834   834   -201.5   -24.2     0        0       0/680  Alnsolis | 0.01/0.02:834 | balanced | 09-17..09-17
+Alnsolis | 2.5.0 | 3bc7e625d8720a77 | null | reads                2    130   130    -70.3   -54.1     0        0       0/107  Alnsolis | 0.01/0.02:8,0.05/0.1:122 | balanced | 09-16..09-16
+Alnsolis | 2.5.0 | 3db7397a402f0952 | null | reads                1    286   286     20.0     7.0     0        0       1/194  Alnsolis | 0.01/0.02:286 | balanced | 09-16..09-16
+Alnsolis | 2.5.0 | 431768fd5db9375a | null | reads                2    128   128    -50.0   -39.1     0        0        0/92  Alnsolis | 0.01/0.02:128 | balanced | 09-16..09-16
+Alnsolis | 2.5.0 | a65f0d4ffa757708 | null | reads                1      4     4      6.5   162.5     0        0         0/2  Alnsolis | 0.01/0.02:4 | balanced | 09-18..09-18
+Alnsolis | 2.5.0 | ad031778425c947a | null | reads                3    193   193   -174.5   -90.4     0        0        0/86  Alnsolis | 0.01/0.02:193 | balanced | 09-16..09-16
+Alnsolis | 2.5.0 | f0097eacab17df53 | null | reads                1     77    77    -17.5   -22.7     1        0        0/60  Alnsolis | 0.01/0.02:77 | balanced | 09-18..09-18
+folder:iyainaja44 | 2.5.0 | 431768fd5db9375a | null | reads       1     82    82    -40.0   -48.8     0        0        0/58  iyainaja44 | 0.01/0.02:82 | balanced | 09-16..09-16
+folder:iyainaja44 | 2.5.0 | 964d0b557f63b177 | null | reads       2    148   148    -79.0   -53.4     0        0       0/110  iyainaja44 | 0.01/0.02:148 | balanced | 09-17..09-17
+folder:iyainaja44 | 2.5.0 | dd82e9fc44ae3457 | null | reads       1     20    20    -43.0  -215.0     0        0        0/12  iyainaja44 | 0.01/0.02:20 | balanced | 09-17..09-17
+
+1.7.0 hand event keys: n,resultBB,stackBB,netBB,heroWasAggressor,heroCommittedBB,at,t,kind,seq
+1.7.0 decision keys: street,hero,board,position,seats,villains,potBB,toCallBB,stackBB,effectiveBB,spr,villainWasAggressor,villainCalledPreflop,facingPreflopRaise,readConfidence,committedBB,action,sizeBB,equity,requiredEquity,ev,handId,alternatives,model,betToPot,barrels,confidence,handLabel,villainRange,villainRangePct,chartWeight,heroWasAggressor,facingThreeBet,villainPosition,villainAggression,reasons,solveMs,opponents,at,t,kind,seq
+1.7.0 session event kinds: {
+  'session-start': 1,
+  'hand-start': 83,
+  act: 1439,
+  'hand-end': 82,
+  decision: 120,
+  action: 120,
+  hand: 82,
+  cards: 81,
+  'observation:showdown': 66,
+  skip: 7,
+  'deal-option': 4,
+  stop: 1,
+  'session-end': 1
+}
+
+runs in exports: 89

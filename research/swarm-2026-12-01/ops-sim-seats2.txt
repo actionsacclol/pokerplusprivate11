@@ -1,0 +1,84 @@
+Simulating 20000 hands, 2-handed at 0.01/0.02, hero balanced, buy-in 100bb, villain stacks pool, seed 3
+
+  50/20000 hands
+  450/20000 hands
+  750/20000 hands
+  1100/20000 hands
+  1450/20000 hands
+  1800/20000 hands
+  2200/20000 hands
+  2550/20000 hands
+  2900/20000 hands
+  3300/20000 hands
+  3750/20000 hands
+  4000/20000 hands
+  4250/20000 hands
+  4550/20000 hands
+  4900/20000 hands
+  5550/20000 hands
+  5850/20000 hands
+  6100/20000 hands
+  6500/20000 hands
+  6900/20000 hands
+  7250/20000 hands
+  7550/20000 hands
+  7850/20000 hands
+  8100/20000 hands
+  8350/20000 hands
+  8700/20000 hands
+  9000/20000 hands
+  9300/20000 hands
+  9550/20000 hands
+  9800/20000 hands
+  10000/20000 hands
+  10350/20000 hands
+  10600/20000 hands
+  10900/20000 hands
+  11250/20000 hands
+  11550/20000 hands
+  12100/20000 hands
+  12300/20000 hands
+  12550/20000 hands
+  12900/20000 hands
+  13250/20000 hands
+  13600/20000 hands
+  13950/20000 hands
+  14300/20000 hands
+  14650/20000 hands
+  14950/20000 hands
+  15250/20000 hands
+  15550/20000 hands
+  15800/20000 hands
+  16050/20000 hands
+  16300/20000 hands
+  16550/20000 hands
+  16900/20000 hands
+  17200/20000 hands
+  17500/20000 hands
+  17850/20000 hands
+  18200/20000 hands
+  18550/20000 hands
+  18800/20000 hands
+  19100/20000 hands
+  19400/20000 hands
+  19750/20000 hands
+  20000/20000 hands
+  pool: 454 measured players at 0.01/0.02; 27901 engine decisions in 136.7s (7ms/hand)
+
+  VPIP 30.2%  PFR 26.4%  showdown 6.8%  | postflop mix BET 45% CHECK 34% FOLD 12% CALL 6% ALL-IN 1% RAISE 1% (n=11508)
+  stack-offs 438 (2.2%) won 386 net 4785.9bb | non-stack-off -6.8 ±4.8 bb/100 | give-up 1138 hands -120.2 bb/100
+  villains: VPIP 44.7% PFR 23.9% | on hero's flops: mean 1.0 villains, 100.0% heads-up | folded to hero's HU bet: flop 39% (3002), turn 39% (1594)
+
+non-stack-off hands by class:
+  pf: fold only / BB check                      8526  -5953.5    -69.8     0.5
+  PFR: postflop aggressed then folded            314  -2538.9   -808.6    71.3
+  PFR: postflop passive, folded                  457  -1668.5   -365.1    29.1
+  caller: postflop aggressed then folded         222  -1535.8   -691.8    86.2
+  caller: postflop passive, folded               383   -995.0   -259.8    20.8
+  pf: raised then folded                         280   -711.5   -254.1     8.0
+  caller: postflop passive, not folded           330    199.3     60.4    28.0
+  PFR: postflop passive, not folded              220    257.3    116.9    82.2
+  no acted decision                             3929   1964.5     50.0     0.0
+  caller: postflop aggressed, not folded        1251   2041.0    163.1    35.6
+  pf: raised, took it down                      2107   2546.1    120.8     4.1
+  PFR: postflop aggressed, not folded           1543   5073.1    328.8    31.5

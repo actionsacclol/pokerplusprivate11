@@ -350,3 +350,27 @@ test('the curve stays a probability at absurd sizes', () => {
   assert.ok(limperCallProbability(200) >= 0 && limperCallProbability(200) < 0.01);
   assert.ok(limperCallProbability(0.5) > 0.9 && limperCallProbability(0.5) <= 1);
 });
+
+// ── The default hero is the one the app ships ────────────────────────────────
+//
+// Until 2026-12-01 `simulate` handed every hero the table's rake to price and a
+// perfect read of every opponent. The app does neither by default, so every
+// comparison was between two bots nobody runs (−7.4 ±5.1 bb/100 apart on
+// paired deals). Both are now an explicit opt-in per hero.
+
+test('the default hero prices no rake and has no reads; each is an opt-in', () => {
+  const base = { style: 'balanced', simIterations: 300 };
+  const run = (hero, heroB) => simulate({ hands: 200, seats: 6, stake: '0.01/0.02', hero, heroB, buyInBB: 100, seed: 9 });
+
+  // Same deals, same seed. A default hero must match the explicit "blind, no
+  // reads" one hand for hand, and opting in to the rake must play differently.
+  const dflt = run({ ...base }, { ...base, rakeAware: false, useReads: false });
+  assert.equal(dflt.duplicate.ties, 200, 'the default IS rake-blind with reads off');
+
+  const aware = run({ ...base }, { ...base, rakeAware: true });
+  assert.ok(aware.duplicate.ties < 200, 'a rake-aware hero is a different bot from the default one');
+
+  // rakeAware prices exactly the rule the table charges.
+  const explicit = run({ ...base, rakeAware: true }, { ...base, rake: MEASURED_RAKE });
+  assert.equal(explicit.duplicate.ties, 200);
+});

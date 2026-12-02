@@ -1,0 +1,1 @@
+v3akcall	{"id":"aggressive","reads":false,"charts":{"vs3b:4b":"KK+, AKs","vs3b:call":"QQ, JJ, TT:0.6, 99:0.3, AKo, AQs, AJs:0.5, KQs:0.5, AQo:0.3"}}

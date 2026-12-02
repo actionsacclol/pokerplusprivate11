@@ -1,0 +1,17 @@
+2.5.0 iyainaja44: sessions 4, hands 250, in-hand frames 14742
+   hands where a seat's label changed in-hand: 248 (99.2%)  — ring shrank in 247, grew in 9, same size 0
+   hands where a seat changed label while NOT yet folded: 246 (98.4%);  hero's own label changed: 206 (82.4%)
+   seat-hand pairs 1822, changed 912 (50.1%);  dealer flag seen on >1 seat: 180 hands (72.0%);  *RESERVED* rows given a position: 0
+   decision.position changed inside an engine hand: 0/250
+      2026-09-16T16-31-48 H1 seat 1|Player 1: BB -> HJ  (labelled seats: first 3, min 3, max 8)
+      2026-09-16T16-31-48 H2 seat 2|Maanmaan2: CO -> BTN  (labelled seats: first 6, min 1, max 6)
+      2026-09-16T16-31-48 H2 seat 5|iyainaja44: HJ -> CO -> BB  (labelled seats: first 6, min 1, max 6)
+      2026-09-16T16-31-48 H3 seat 1|atoz5180: UTG -> BB -> SB  (labelled seats: first 7, min 2, max 7)
+      2026-09-16T16-31-48 H3 seat 5|iyainaja44: LJ -> UTG -> BB  (labelled seats: first 7, min 2, max 7)
+2.7.0 flippedpro: sessions 1, hands 23, in-hand frames 1155
+   hands where a seat's label changed in-hand: 2 (8.7%)  — ring shrank in 1, grew in 1, same size 0
+   hands where a seat changed label while NOT yet folded: 1 (4.3%);  hero's own label changed: 0 (0.0%)
+   seat-hand pairs 199, changed 2 (1.0%);  dealer flag seen on >1 seat: 0 hands (0.0%);  *RESERVED* rows given a position: 0
+   decision.position changed inside an engine hand: 0/23
+      2026-09-30T18-29-08 H2 seat 3|CrownedSon: UTG -> UTG1  (labelled seats: first 7, min 7, max 8)
+      2026-09-30T18-29-08 H9 seat 8|dillpicklepkr: UTG2 -> UTG1  (labelled seats: first 9, min 7, max 9)

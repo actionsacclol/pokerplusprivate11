@@ -54,6 +54,21 @@ export interface RawSeat {
   empty: boolean;
   folded: boolean;
   active: boolean;
+  /**
+   * On the clock, from the client's own turn timer.
+   *
+   * Separate from `active`, which is the older guess at the same thing and is
+   * what the turn logic reads. `active` tests the seat element's own class
+   * list and three timer selectors, none of which this client uses: across
+   * 8.47 million seat rows in one user's recordings it was never true. The
+   * client marks the acting seat one level down — `.r-player.active` — and
+   * draws its countdown as `.r-seat-timer > .bar > .fill`, a bar scaled along
+   * x from 1 to 0 (seen live 2026-12-01). Kept apart so reading the clock
+   * cannot change when the autopilot believes it is its turn.
+   */
+  clock?: boolean;
+  /** Fraction of the turn timer left, 1 → 0, or null when there is no bar to read. */
+  clockFill?: number | null;
   dealer: boolean;
   /** Face-up card SVGs; face-down cards are counted, not read. */
   cards: string[];
@@ -83,6 +98,21 @@ export interface RawTable {
   seatCount: number;
   seats: RawSeat[];
   board: string[];
+  /**
+   * The community cards grouped by row (vertical position), each row left to
+   * right. One row normally; two at a run-it-twice showdown, where the flat
+   * `board` read both runs into one 6-10 card list. See handState.splitBoards.
+   */
+  boardRows?: string[][];
+  /**
+   * Elements that look like a turn clock (timer / countdown / progress), with
+   * the seat they sit nearest and how full they are. Diagnostic first: the
+   * seat-class test for "on the clock" has never matched on this client, and
+   * this is what the next live read needs to show to fix it.
+   */
+  timerCandidates?: Array<{ classes: string; seat: number | null; w: number; h: number; text: string; fill: number | null }>;
+  /** The action bar's time-bank control as printed ("Time Bank30s"), or null when it is not showing. */
+  timeBank?: string | null;
   pot: number | null;
   pots: number[];
   smallBlind: number | null;
@@ -139,6 +169,13 @@ export interface RawTable {
    * nearest seat rather than by nesting.
    */
   dealerPoint: { x: number; y: number } | null;
+  /**
+   * The `seat-template-N` of the spot the chip is drawn on, when the client's
+   * markup names one — the seat carrying the same template is the button,
+   * whether or not anybody in it is in the hand. Null while the chip is moving
+   * or on a client without the spots.
+   */
+  dealerTemplate?: string | null;
   /** Every dealer-ish element considered, so a miss can be diagnosed. */
   dealerCandidates: Array<{ classes: string; x: number; y: number; w: number; h: number; text: string }>;
   /**
@@ -457,6 +494,23 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       const cls = String(seat.className || '');
       const centre = box(seat);
 
+      // The turn timer. The bar's fill is scaled along x by an inline
+      // transform the client rewrites every frame — matrix3d(a, …), matrix(a, …)
+      // or scaleX(a) — and `a` is the fraction of the clock that is left.
+      const seatTimer = seat.querySelector('.r-seat-timer, .SeatTimerContainer');
+      const playerEl = seat.querySelector('.r-player');
+      const playerActive = !!playerEl && /(^|\s)active(\s|$)/.test(String(playerEl.className || ''));
+      let clockFill: number | null = null;
+      if (seatTimer) {
+        const fillEl = seatTimer.querySelector('.fill');
+        const tf = fillEl ? String(fillEl.getAttribute('style') || '') : '';
+        const at = tf.search(/matrix3d\(|matrix\(|scaleX\(/);
+        if (at >= 0) {
+          const v = parseFloat(tf.slice(tf.indexOf('(', at) + 1));
+          if (isFinite(v)) clockFill = Math.max(0, Math.min(1, v));
+        }
+      }
+
       seats.push({
         index: i,
         name: name,
@@ -472,6 +526,8 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
         active:
           /(^|[\s-])(active|current|turn|thinking)([\s-]|$)/i.test(cls) ||
           !!seat.querySelector('.r-timer, .timer-line, .r-progress-timer'),
+        clock: !!seatTimer || playerActive,
+        clockFill: clockFill,
         dealer: !!seat.querySelector('.dealer-target.active, .dealer-target.show, .dealer-button, .r-dealer'),
         cards: cards,
         faceDown: faceDown,
@@ -537,6 +593,20 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       if (/input|button|preset|side-pot|total-pot/i.test(cls)) continue;
       if (insideSeat(el)) continue;
       if (!visible(el)) continue;
+      // A box holding several amounts is not an amount. While chips are being
+      // swept together the client parks two or three stacks under one wrapper,
+      // and the wrapper's text is their digits run together: "750" beside
+      // "200" reads as 750,200. At a 100/200 table that put a 3,751bb raise on
+      // a seat with 249bb behind — 11 such "bets" in one 54-hand session, ten
+      // hands recorded with pots in the thousands of big blinds, and a price
+      // of 3,746bb on the frames in between. The stacks inside are candidates
+      // in their own right, so nothing is lost by passing over the wrapper.
+      let amountLeaves = 0;
+      const inner = el.querySelectorAll('*');
+      for (let q = 0; q < inner.length && amountLeaves < 2; q++) {
+        if (inner[q].childElementCount === 0 && /[0-9]/.test(inner[q].textContent || '')) amountLeaves++;
+      }
+      if (amountLeaves > 1) continue;
       const v = num(txt(el));
       if (v === null || v <= 0) continue;
 
@@ -597,6 +667,47 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
           return a.left - b.left;
         });
       for (let i = 0; i < bc.length; i++) board.push(bc[i].svg as string);
+    }
+    // The same cards by row: a second run is drawn on its own line.
+    const boardRows: string[][] = [];
+    if (boardHolder) {
+      const rc = (Array.prototype.slice.call(boardHolder.querySelectorAll('.r-card')) as Element[])
+        .map(function (el) {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, h: r.height, left: r.left, svg: faceSvg(el) };
+        })
+        .filter(function (c) {
+          return !!c.svg;
+        })
+        .sort(function (a, b) {
+          return a.top - b.top || a.left - b.left;
+        });
+      let row: Array<{ top: number; h: number; left: number; svg: string | null }> = [];
+      for (let i = 0; i < rc.length; i++) {
+        if (row.length && Math.abs(rc[i].top - row[0].top) > Math.max(6, row[0].h * 0.5)) {
+          boardRows.push(
+            row
+              .sort(function (a, b) {
+                return a.left - b.left;
+              })
+              .map(function (c) {
+                return c.svg as string;
+              }),
+          );
+          row = [];
+        }
+        row.push(rc[i]);
+      }
+      if (row.length)
+        boardRows.push(
+          row
+            .sort(function (a, b) {
+              return a.left - b.left;
+            })
+            .map(function (c) {
+              return c.svg as string;
+            }),
+        );
     }
 
     // ── Pot and blinds ────────────────────────────────────────────────────
@@ -900,6 +1011,7 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
     // it away as the per-seat spot the chip moves *to*, and every seat has one,
     // so treating those as the chip would put the button on all nine seats.
     let dealerPoint: { x: number; y: number } | null = null;
+    let dealerChipSize = 0;
     const dealerCandidates: unknown[] = [];
 
     const dealerEls = Array.prototype.slice.call(
@@ -925,7 +1037,94 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       // would otherwise win and put the button in the middle of the table.
       if (r.width > 80 || r.height > 80) continue;
       if (/target/i.test(cls) && !/active|show|visible|current/i.test(cls)) continue;
-      if (!dealerPoint) dealerPoint = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      if (!dealerPoint) {
+        dealerPoint = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        dealerChipSize = Math.max(r.width, r.height);
+      }
+    }
+
+    // ── Whose chip it is, from the client's own markup ────────────────────
+    //
+    // Nearest-seat is a guess, and it guesses wrong in exactly the case that
+    // matters: a button on a player who is sitting out. The reader had to
+    // choose between snapping the chip to the nearest seat (a sitter-out beside
+    // the real button steals it) and to the nearest seat IN THE HAND (a dead
+    // button moves one seat on, and every position at the table moves with
+    // it). Seen live on 2026-12-01: the chip on a sitting-out seat, hero read
+    // as small blind while posting the big blind, and a straddle read as a
+    // raise from the big blind — pocket nines folded to it.
+    //
+    // The client says which seat it is. Every seat has a `.dealer-target
+    // seat-template-N` spot in the table layer, each seat carries the same
+    // `seat-template-N`, and the chip is drawn exactly on one spot. So: the
+    // spot under the chip names the seat, empty and sitting-out seats included,
+    // and the dead-button rule (count back to the last seat in the hand) takes
+    // it from there. While the chip is sliding between hands it is on no spot,
+    // nothing is claimed, and the geometry below is the fallback it always was.
+    let dealerTemplate: string | null = null;
+    if (dealerPoint) {
+      const spots = document.querySelectorAll('.dealer-target');
+      let bestDist = Math.max(6, dealerChipSize * 0.5);
+      for (let i = 0; i < spots.length; i++) {
+        const m = /(?:^|\s)seat-template-(\d+)(?:\s|$)/.exec(String(spots[i].className || ''));
+        if (!m) continue;
+        const r = spots[i].getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const d = Math.hypot(r.left + r.width / 2 - dealerPoint.x, r.top + r.height / 2 - dealerPoint.y);
+        if (d < bestDist) {
+          bestDist = d;
+          dealerTemplate = m[1];
+        }
+      }
+    }
+    if (dealerTemplate !== null) {
+      const wanted = 'seat-template-' + dealerTemplate;
+      const owns = (s: unknown): boolean => String((s as { classes?: string }).classes || '').split(/\s+/).indexOf(wanted) >= 0;
+      let owner = -1;
+      let owners = 0;
+      for (let i = 0; i < seats.length; i++) {
+        if (owns(seats[i])) {
+          owner = i;
+          owners++;
+        }
+      }
+      // Exactly one seat may own a spot; anything else is markup this does not understand.
+      if (owners === 1) (seats[owner] as { dealer: boolean }).dealer = true;
+      else dealerTemplate = null;
+    }
+
+    // ── Time bank ─────────────────────────────────────────────────────────
+    // On hero's turn the action bar carries a "Time Bank 30s" control. Its
+    // text is kept as printed; the seconds are parsed outside the page.
+    const bankEl = document.querySelector('.pa-time');
+    const timeBank = bankEl && visible(bankEl) ? txt(bankEl).slice(0, 40) : null;
+
+    // ── Turn clock (diagnostic) ───────────────────────────────────────────
+    const timerCandidates: unknown[] = [];
+    const timerEls = Array.prototype.slice.call(
+      document.querySelectorAll('[class*="timer"], [class*="Timer"], [class*="countdown"], [class*="progress"], [class*="clock"], [class*="time-bank"], [class*="timebank"]'),
+    ) as Element[];
+    for (let i = 0; i < timerEls.length && timerCandidates.length < 12; i++) {
+      const el = timerEls[i];
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      let fill: number | null = null;
+      const parent = el.parentElement;
+      if (parent) {
+        const pr = parent.getBoundingClientRect();
+        if (pr.width > 4 && r.width <= pr.width + 0.5) fill = Math.round((r.width / pr.width) * 1000) / 1000;
+      }
+      let seatOf: number | null = null;
+      for (let k = 0; k < seatEls.length; k++) if (seatEls[k].contains(el)) seatOf = k;
+      if (seatOf === null) seatOf = geo.nearestSeat({ x: r.left + r.width / 2, y: r.top + r.height / 2 }, seatPts, cal);
+      timerCandidates.push({
+        classes: String(el.className || '').slice(0, 80),
+        seat: seatOf,
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+        text: txt(el).slice(0, 12),
+        fill: fill,
+      });
     }
 
     // ── Hero ──────────────────────────────────────────────────────────────
@@ -979,6 +1178,9 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       seatCount: seats.length,
       seats: seats,
       board: board,
+      boardRows: boardRows,
+      timerCandidates: timerCandidates,
+      timeBank: timeBank,
       pot: pot,
       pots: pots,
       smallBlind: small,
@@ -994,6 +1196,7 @@ function extractorFn(heroName: string, pat: LabelPatterns, geo: Geometry): unkno
       dealDecline: dealDecline,
       confirmFold: confirmFold,
       dealerPoint: dealerPoint,
+      dealerTemplate: dealerTemplate,
       dealerCandidates: dealerCandidates,
       betCandidates: betCandidates,
       heroIndex: heroIndex,

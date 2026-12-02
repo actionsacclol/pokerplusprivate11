@@ -1,0 +1,5 @@
+WINRATE (cohort = all recorded autopilot hands on sessions whose session-start reports that appVersion; resultBB per hand)
+
+THREE BUCKETS — rate inside the bucket (per 100 hands OF THAT BUCKET)
+
+THREE BUCKETS — contribution to the cohort winrate (per 100 hands DEALT; the three rows sum to the cohort rate)

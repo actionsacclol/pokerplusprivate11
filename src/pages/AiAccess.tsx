@@ -195,6 +195,12 @@ export function AiAccess() {
             label="Allow actions"
             description="The AI may fold, call, bet, raise, shove and start the autopilot. Real money moves on its say-so. Needs the same licence the autopilot needs."
           />
+          <Switch
+            checked={mcp.allowScreenCapture}
+            onChange={(v) => void save({ allowScreenCapture: v })}
+            label="Allow screen capture"
+            description="The AI may list your open windows, point the Any Site reader at one and take pictures of it, to set a new site up for you. It can look at any window on this computer while this is on, not only a poker table — switch it on for the set-up and off again after."
+          />
         </div>
       </Section>
 

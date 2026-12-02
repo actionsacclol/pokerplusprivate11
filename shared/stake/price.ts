@@ -32,7 +32,7 @@
  * still refuses to produce a number at all.
  */
 
-import { CALL_RE, CALL_ZERO_RE, CHECK_RE, FOLD_RE, amountOf } from './labels';
+import { CALL_RE, CALL_ZERO_RE, CHECK_RE, FOLD_RE, amountInfo } from './labels';
 
 export interface PriceButton {
   label: string;
@@ -109,13 +109,19 @@ export function readPrice({ buttons, ours, maxBet, heroBet }: PriceInput): Price
   const checkable = live.some((l) => CHECK_RE.test(l) || CALL_ZERO_RE.test(l));
   const foldable = live.some((l) => FOLD_RE.test(l));
 
-  const labelled = callBtn ? amountOf(callBtn) : null;
+  const info = callBtn ? amountInfo(callBtn) : null;
+  const labelled = info ? info.value : null;
   const derived = Math.max(0, maxBet - heroBet);
 
   let toCall: number;
   let source: PriceSource;
-  if (labelled !== null) {
-    toCall = labelled;
+  if (info !== null && labelled !== null) {
+    // An abbreviated label ("Call2.40K") is the client rounding: the button
+    // still decides that there is a call and roughly what it costs, but when
+    // the chips on the felt give the same number to within that rounding they
+    // are the exact one. When they do not agree — a call for less than the bet
+    // because hero is short — the button stands, rounded as it is.
+    toCall = info.approx && derived > 0 && Math.abs(derived - labelled) <= info.resolution ? derived : labelled;
     source = 'call-button';
   } else if (checkable && !callable) {
     // The client is offering a free card, which it does not do while hero owes

@@ -1,0 +1,8 @@
+base	{"id":"aggressive","reads":false}	base
+balanced	{"id":"balanced","reads":false}	base
+os0	{"id":"aggressive","reads":false,"tuning":{"openShift":0}}	base
+vt60	{"id":"aggressive","reads":false,"tuning":{"villainTightness":0.6}}	base
+p_mwc	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwCalled":true}}}	proto
+p_nobb	{"id":"aggressive","reads":false,"env":{"__PROTO":{"noBBVeto":true}}}	proto
+osm2	{"id":"aggressive","reads":false,"tuning":{"openShift":-2}}	base
+bd1	{"id":"aggressive","reads":false,"tuning":{"blindDefence":1}}	base

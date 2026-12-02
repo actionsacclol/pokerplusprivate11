@@ -21,6 +21,7 @@ import { useAppState } from '../state/AppStateProvider';
 import { useModal } from '../state/ModalProvider';
 import { useToast } from '../state/ToastProvider';
 import { cls, money } from '../utils/format';
+import { handsForInterval, winrateInterval, winrateResolved } from '@shared/analysis/variance';
 
 const IDLE: AutopilotState = {
   running: false,
@@ -296,16 +297,31 @@ export function Autopilot() {
               // Left in blinds on purpose. This is the one figure that is meant
               // to be compared against another session at another stake, which
               // is exactly what converting it to money would destroy.
+              // The interval goes beside the number, always. A win rate over a
+              // few hundred hands is mostly card luck (±320 bb/100 at 27 hands,
+              // ±25 only around 4,400), and a bare green or red figure here is
+              // what people were tuning their settings on.
               hint={
                 state.handsPlayed >= 10
-                  ? `per 100 hands${
+                  ? `±${(winrateInterval(state.handsPlayed) ?? 0).toFixed(0)} at 95% over ${state.handsPlayed} hands${
+                      winrateResolved(state.netBB, state.handsPlayed)
+                        ? ''
+                        : ` — too few to tell a winning run from a losing one (about ${handsForInterval(25).toLocaleString()} hands for ±25)`
+                    }${
                       state.chipsPerBB > 0
-                        ? ` · ${money((state.netBB / state.handsPlayed) * 100, state.chipsPerBB, true)} at this stake`
+                        ? ` · ${money((state.netBB / state.handsPlayed) * 100, state.chipsPerBB, true)} per 100 at this stake`
                         : ''
                     }`
                   : 'needs 10+ hands'
               }
-              tone={state.handsPlayed >= 10 ? (state.netBB >= 0 ? 'success' : 'danger') : 'neutral'}
+              // Coloured only once the interval clears zero.
+              tone={
+                state.handsPlayed >= 10 && winrateResolved(state.netBB, state.handsPlayed)
+                  ? state.netBB >= 0
+                    ? 'success'
+                    : 'danger'
+                  : 'neutral'
+              }
             />
             <Stat
               label="Lines"
@@ -380,14 +396,6 @@ export function Autopilot() {
           the user's money and their choice of table. */}
       <Section title="Stakes" description="Where the bot's edge actually shows up, measured on the fleet's own hands.">
         <Card>
-          {state.running && state.chipsPerBB > 0 && state.chipsPerBB <= 0.02 && (
-            <div className="mb-3 flex items-start gap-2">
-              <Badge tone="warn">this table</Badge>
-              <span className="text-sm text-krypt-muted">
-                This is a 0.01/0.02 table — the stake the bot has done worst at in the fleet's hands.
-              </span>
-            </div>
-          )}
           <div className="text-xs font-semibold text-white mb-1.5">What the numbers say</div>
           <p className="text-[11px] leading-relaxed text-krypt-muted">
             Comparing the same player on the same build at 0.01/0.02 against 0.05/0.1 and above — the only comparison
@@ -406,7 +414,13 @@ export function Autopilot() {
             measurable effect either way.
           </p>
           <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
-            On the evidence as it stands: prefer 0.05/0.1 or above, but do not treat it as settled.
+            Against that, the opponent data points the other way: loose-passive players — the ones the bot is paid
+            by — are 6.2% of hands dealt at 0.01/0.02, 4.4% at 0.05/0.1 and 2.3% at 0.1/0.2, and the rake measured in
+            big blinds barely falls until 0.5/1. That is the note a run shows above 0.01/0.02.
+          </p>
+          <p className="mt-2 text-[11px] leading-relaxed text-krypt-muted">
+            On the evidence as it stands the stake question is open: the results lean one way and the pool leans the
+            other, and neither is strong enough to call. Pick the stake you are comfortable losing at.
           </p>
         </Card>
       </Section>
@@ -544,7 +558,7 @@ export function Autopilot() {
         <div className="mt-3">
           <Switch
             label="Allow all-ins"
-            description="Off by default: an all-in has no undo. This covers calling for your whole stack as well as shoving — a call priced at everything behind is a stack-off whatever the button says. With it on, the shove is clicked when the client offers an all-in preset and typed into the amount box when it does not — and the size is never jittered, so it goes in whole. Left off, the loop stops and hands the spot to you."
+            description="On by default. This covers calling for your whole stack as well as shoving — a call priced at everything behind is a stack-off whatever the button says. With it on, the shove is clicked when the client offers an all-in preset and typed into the amount box when it does not — and the size is never jittered, so it goes in whole. Turned off, the loop stops and hands the spot to you — but only at the final all-in action, which is often after most of the stack is already in the pot, so stay at the table if you switch it off. The stop-loss is what limits a session's loss."
             checked={cfg.allowAllIn}
             onChange={(v) => patch({ allowAllIn: v })}
           />

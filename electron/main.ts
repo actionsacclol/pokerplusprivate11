@@ -20,6 +20,7 @@ import * as store from './system/settings-store';
 import * as startup from './system/startup';
 import { createTray, destroyTray, updateTray } from './system/tray';
 import { guardWebContents } from './system/webSecurity';
+import * as vision from './system/vision';
 import { devToolsAllowed, refuseDebugLaunch } from './system/hardening';
 
 // ──────────────────────────────────────────────────────────────────────
@@ -166,6 +167,9 @@ async function bootstrap(): Promise<void> {
   app.on('web-contents-created', (_e, wc) => guardWebContents(wc));
 
   registerIpc(applyHotkeys);
+  // The screen reader: loads its site profiles; the native helper only starts
+  // when a profile is first pointed at a window.
+  vision.init();
   engine.init(broadcast, () => store.load());
   autopilot.init(
     (state) => broadcast({ type: 'autopilot', state }),
@@ -354,6 +358,7 @@ app.on('before-quit', () => {
   step('releasing hotkeys', () => hotkeys.unregister());
   step('closing the AI access server', () => void mcp.stop());
   step('closing the table connection', () => stakeTable.disconnect());
+  step('stopping the screen reader', () => vision.shutdown());
   step('engine shutdown', () => engine.shutdown());
   step('Discord presence', () => discord.stopRuntimeState());
 });

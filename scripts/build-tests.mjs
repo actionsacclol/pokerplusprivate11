@@ -23,6 +23,18 @@ await build({
 
 console.log('[tests] engine bundled to tests/.build/poker.mjs');
 
+await build({
+  entryPoints: [path.join(root, 'shared', 'vision', 'index.ts')],
+  outfile: path.join(root, 'tests', '.build', 'vision.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+
+console.log('[tests] screen reader bundled to tests/.build/vision.mjs');
+
 // The card fingerprinter is the one part of the browser read path with real
 // logic in it, and getting the rank/suit split wrong would mean cards silently
 // resolving to the wrong thing. It has no Electron dependency, so it bundles
@@ -214,12 +226,18 @@ console.log('[tests] hand history bundled to tests/.build/hand-history.mjs');
 for (const [entry, out] of [
   [['shared', 'stake', 'allin.ts'], 'stake-allin.mjs'],
   [['shared', 'stake', 'venue.ts'], 'stake-venue.mjs'],
+  [['shared', 'stake', 'clock.ts'], 'stake-clock.mjs'],
+  [['shared', 'stake', 'alone.ts'], 'stake-alone.mjs'],
   [['shared', 'poker', 'rake.ts'], 'sim-rake.mjs'],
   [['shared', 'stake', 'liveness.ts'], 'stake-liveness.mjs'],
   [['shared', 'limits.ts'], 'limits.mjs'],
   // The dealt-ring lock: which seats positions are counted over, held for the
   // hand rather than re-derived from whoever still shows cards.
   [['shared', 'stake', 'dealtRing.ts'], 'stake-dealt-ring.mjs'],
+  // What the reader holds for the length of a hand: identity, button, frozen
+  // positions, sticky folds, hero through a name blackout, run-it-twice boards.
+  [['shared', 'stake', 'handState.ts'], 'stake-hand-state.mjs'],
+  [['shared', 'poker', 'sizing.ts'], 'poker-sizing.mjs'],
   // The MCP protocol dispatcher and the text an AI client is handed. Pure, so
   // a test can run the whole handshake-list-call conversation in memory.
   [['shared', 'mcp', 'protocol.ts'], 'mcp-protocol.mjs'],
@@ -242,3 +260,26 @@ for (const [entry, out] of [
   });
 }
 console.log('[tests] commitment, liveness and limit rules bundled to tests/.build/{stake-allin,stake-liveness,limits}.mjs');
+
+// The problem report: what is stripped from it, which sessions go in, how the
+// reader's journal is kept from repeating itself — and the zip writer, which
+// is plain Node (fs + zlib) and so bundles for the node platform.
+await build({
+  entryPoints: [path.join(root, 'shared', 'diagnostics', 'redact.ts')],
+  outfile: path.join(root, 'tests', '.build', 'diagnostics-redact.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: 'es2021',
+  logLevel: 'warning',
+});
+await build({
+  entryPoints: [path.join(root, 'electron', 'system', 'zip.ts')],
+  outfile: path.join(root, 'tests', '.build', 'zip.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node18',
+  logLevel: 'warning',
+});
+console.log('[tests] problem-report rules and the zip writer bundled to tests/.build/{diagnostics-redact,zip}.mjs');

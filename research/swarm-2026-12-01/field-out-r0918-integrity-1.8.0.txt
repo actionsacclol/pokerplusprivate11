@@ -1,0 +1,104 @@
+BUILD IDENTITY (per strategyHash+user)
+hash (user)                                    sess         dates nonblind pf folds booked!=0      bb taper spots checked seatLostObs
+1a59b7b382dba1d6 (Alnsolis)                       3  09-13..09-13                76         7    -4.0           1       0           0
+31db232965c4a700 (Alnsolis)                       1  09-10..09-10                 4         1   -48.5           0       0           0
+3eeee7b74d22751d (Alnsolis)                       2  09-10..09-12               141        17    65.0           3       0           0
+4d09879683a86a54 (Alnsolis)                       2  09-12..09-12               157         8    -4.0           2       1           0
+5c54b3bf4bf3d1f0 (Alnsolis)                       1  09-14..09-14                73         3    -2.0           1       0           0
+61431124d09e9dd5 (Alnsolis)                       2  09-15..09-15               183        15    -8.0           0       0           0
+65a19b64c65e232f (Alnsolis)                       6  09-10..09-12               405        54   -28.5           5       2           0
+665bcc51969faca2 (Alnsolis)                       2  09-14..09-14               162         6    -3.0           2       0           0
+72533ac175115816 (Alnsolis)                       1  09-11..09-11                 1         0     0.0           0       0           0
+7e72c7bb8da89e6f (Alnsolis)                       1  09-14..09-14                14         0     0.0           0       0           0
+84b766a0bf5602a9 (Alnsolis)                       3  09-10..09-13                63         4    -2.0           0       0           0
+a4877289786f2eb9 (Alnsolis)                      24  09-10..09-12               671        68    22.0           8       2           0
+a96d2c7d86160768 (Alnsolis)                       2  09-11..09-11                42         4    -2.0           0       0           0
+ba7f7808f530f155 (Alnsolis)                       1  09-11..09-11                37         1    -0.5           0       0           0
+bcdafed86f15150f (Alnsolis)                       3  09-14..09-14               309        23   -11.5           8       4           0
+bdb3deb3f444422b (Alnsolis)                       1  09-14..09-14                53         5    -2.5           0       0           0
+bf5b26c45f49e49a (Alnsolis)                       1  09-11..09-11                57         3    -1.5           0       0           0
+d05a214ee8399377 (Alnsolis)                       1  09-11..09-11                57         3    -1.5           0       0           0
+d78f39b7ef9a834f (Alnsolis)                       1  09-15..09-15                51         3    -1.5           1       0           0
+ddf9b5fae23606fa (Alnsolis)                       2  09-11..09-11                85        14    -7.5           1       0           0
+e5715b5e6635b9eb (Alnsolis)                       3  09-15..09-16               571        46   -24.5           6       4           0
+e9aa396d6bd87391 (Alnsolis)                       1  09-11..09-11                 5         0     0.0           0       0           0
+ebaaebb4e13d981e (Alnsolis)                       1  09-14..09-14                16         3    -1.5           0       0           0
+undefined (Alnsolis)                              1  09-10..09-10                 0         0     0.0           0       0           0
+
+INTEGRITY
+sessions with |sum(resultBB) - last netBB| > 2bb: 0/66
+maxPot-impossible hands: 0 (0.0bb)   phantom wins: 6 (400.0bb)   rebuys: 9 (459.3bb, excluded by construction)
+sessions with hands but no session-end: 0
+
+BUST-HALT AUDIT ("no chips readable" stops): 7 sessions
+session               user            result committed  maxPot startStk  endStk  last hand decisions
+2026-09-10T21-31-11   Alnsolis        -155.0      16.0   205.0    155.0     0.0  preflop:CHECK flop:BET2.3 turn:BET6 river:BET8.25 river:ALL-
+2026-09-11T06-59-27   Alnsolis         -45.0       1.0    62.0     45.0     0.0  preflop:RAISE44
+2026-09-12T12-59-23   Alnsolis         -41.0       2.5    87.0     41.0     0.0  preflop:RAISE2.5 preflop:RAISE38.5
+2026-09-09T18-46-13   Alnsolis         -24.0       1.0    35.5     24.0     0.0  preflop:RAISE23
+2026-09-11T00-42-49   Alnsolis         -15.0      14.0    38.0     15.0     0.0  preflop:CHECK flop:BET1.3 turn:BET1.8 turn:CALL9.5 river:ALL
+2026-09-09T20-12-26   Alnsolis         -13.0       0.5    18.5     13.0     0.0  preflop:ALL-IN12.5
+2026-09-12T02-07-35   Alnsolis          -4.5       0.5     6.0      4.5     0.0  preflop:ALL-IN4
+bust halts where the booked loss exceeds the hand's pot ceiling: 0, 0.0bb
+
+WINRATE (1.7.0, resultBB per hand, CI95 from measured spread)
+cut                                                            hands    netBB  bb/100    ci95   sd/h
+ALL 1.7.0 default tuning, bluff off/null, all builds             124    -81.0   -65.3 ± 160.5    9.1
+  … minus the 10 largest wins                                    114   -194.5  -170.6 ±  98.7    5.4
+  … minus the 10 largest losses                                  114     48.0    42.1 ± 143.0    7.8
+  … trimmed both (10 each)                                       104    -65.5   -63.0 ±  23.3    1.2
+cohort 1a59b bluff=null custom(balanced)                         161     62.5    38.8 ± 181.3   11.7
+cohort 31db2 bluff=null default                                    4    -48.5 -1212.5 ±2376.5   24.3
+cohort 3eeee bluff=null custom(balanced)                         257   -183.0   -71.2 ± 105.0    8.6
+cohort 4d098 bluff=null custom(balanced)                         237   -156.0   -65.8 ± 127.0   10.0
+cohort 5c54b bluff=null custom(balanced)                         111     53.0    47.7 ± 165.5    8.9
+cohort 61431 bluff=null custom(balanced)                         287    -23.5    -8.2 ±  87.7    7.6
+cohort 65a19 bluff=null custom(balanced)                         671    110.0    16.4 ± 100.0   13.2
+cohort 665bc bluff=null custom(balanced)                         277    -72.5   -26.2 ±  73.6    6.2
+cohort 72533 bluff=null custom(balanced)                           1      0.0     0.0 ±   n/a    0.0
+cohort 7e72c bluff=null custom(balanced)                          20    -13.0   -65.0 ± 141.3    3.2
+cohort 84b76 bluff=null default                                  118    -32.0   -27.1 ± 148.5    8.2
+cohort a4877 bluff=null custom(balanced)                        1124    299.1    26.6 ±  64.1   11.0
+cohort a96d2 bluff=null custom(balanced)                          72    -49.0   -68.1 ±  79.0    3.4
+cohort ba7f7 bluff=null custom(balanced)                          59    -38.5   -65.3 ±  94.0    3.7
+cohort bcdaf bluff=null custom(balanced)                         480    -49.0   -10.2 ±  55.3    6.2
+cohort bdb3d bluff=null custom(balanced)                         124    -65.5   -52.8 ±  67.2    3.8
+cohort bf5b2 bluff=null custom(balanced)                          83   -100.0  -120.5 ± 146.5    6.8
+cohort d05a2 bluff=null custom(balanced)                          99    110.0   111.1 ± 272.0   13.8
+cohort d78f3 bluff=null custom(balanced)                         102     11.5    11.3 ± 113.2    5.8
+cohort ddf9b bluff=null custom(balanced)                         146    -83.0   -56.8 ± 104.6    6.4
+cohort e5715 bluff=null custom(balanced)                         930    -45.0    -4.8 ±  43.2    6.7
+cohort e9aa3 bluff=null custom(balanced)                           8     -3.5   -43.8 ±  56.9    0.8
+cohort ebaae bluff=null custom(balanced)                          24    -45.0  -187.5 ± 244.2    6.1
+cohort undefined bluff=null default                                2     -0.5   -25.0 ±  49.0    0.4
+stake 0.01/0.02 (default tuning, all builds)                     122    -80.5   -66.0 ± 163.1    9.2
+stake 0.01/0.02 [custom]                                        5164   -206.0    -4.0 ±  25.1    9.2
+stake 0.01/0.02 [default]                                        122    -80.5   -66.0 ± 163.1    9.2
+stake 0.1/0.2 [custom]                                           109    -74.4   -68.2 ± 201.2   10.7
+stake undefined (default tuning, all builds)                       2     -0.5   -25.0 ±  49.0    0.4
+stake undefined [default]                                          2     -0.5   -25.0 ±  49.0    0.4
+user Alnsolis (default tuning, all builds)                       124    -81.0   -65.3 ± 160.5    9.1
+user Alnsolis [1a59b bluff=null custom(balanced)]                161     62.5    38.8 ± 181.3   11.7
+user Alnsolis [31db2 bluff=null default]                           4    -48.5 -1212.5 ±2376.5   24.3
+user Alnsolis [3eeee bluff=null custom(balanced)]                257   -183.0   -71.2 ± 105.0    8.6
+user Alnsolis [4d098 bluff=null custom(balanced)]                237   -156.0   -65.8 ± 127.0   10.0
+user Alnsolis [5c54b bluff=null custom(balanced)]                111     53.0    47.7 ± 165.5    8.9
+user Alnsolis [61431 bluff=null custom(balanced)]                287    -23.5    -8.2 ±  87.7    7.6
+user Alnsolis [65a19 bluff=null custom(balanced)]                671    110.0    16.4 ± 100.0   13.2
+user Alnsolis [665bc bluff=null custom(balanced)]                277    -72.5   -26.2 ±  73.6    6.2
+user Alnsolis [72533 bluff=null custom(balanced)]                  1      0.0     0.0 ±   n/a    0.0
+user Alnsolis [7e72c bluff=null custom(balanced)]                 20    -13.0   -65.0 ± 141.3    3.2
+user Alnsolis [84b76 bluff=null default]                         118    -32.0   -27.1 ± 148.5    8.2
+user Alnsolis [a4877 bluff=null custom(balanced)]               1124    299.1    26.6 ±  64.1   11.0
+user Alnsolis [a96d2 bluff=null custom(balanced)]                 72    -49.0   -68.1 ±  79.0    3.4
+user Alnsolis [ba7f7 bluff=null custom(balanced)]                 59    -38.5   -65.3 ±  94.0    3.7
+user Alnsolis [bcdaf bluff=null custom(balanced)]                480    -49.0   -10.2 ±  55.3    6.2
+user Alnsolis [bdb3d bluff=null custom(balanced)]                124    -65.5   -52.8 ±  67.2    3.8
+user Alnsolis [bf5b2 bluff=null custom(balanced)]                 83   -100.0  -120.5 ± 146.5    6.8
+user Alnsolis [d05a2 bluff=null custom(balanced)]                 99    110.0   111.1 ± 272.0   13.8
+user Alnsolis [d78f3 bluff=null custom(balanced)]                102     11.5    11.3 ± 113.2    5.8
+user Alnsolis [ddf9b bluff=null custom(balanced)]                146    -83.0   -56.8 ± 104.6    6.4
+user Alnsolis [e5715 bluff=null custom(balanced)]                930    -45.0    -4.8 ±  43.2    6.7
+user Alnsolis [e9aa3 bluff=null custom(balanced)]                  8     -3.5   -43.8 ±  56.9    0.8
+user Alnsolis [ebaae bluff=null custom(balanced)]                 24    -45.0  -187.5 ± 244.2    6.1
+user Alnsolis [undefined bluff=null default]                       2     -0.5   -25.0 ±  49.0    0.4

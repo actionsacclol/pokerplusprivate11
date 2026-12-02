@@ -15,6 +15,7 @@ import { Strategy } from './pages/Strategy';
 import { Lab } from './pages/Lab';
 import { Table } from './pages/Table';
 import { Onboarding } from './pages/Onboarding';
+import { Vision } from './pages/Vision';
 
 export default function App() {
   const [route, setRoute] = useState<RouteId>('table');
@@ -43,6 +44,7 @@ export default function App() {
           <div key={route} className="h-full animate-ink">
             {route === 'table' && <Table onConnect={() => setRoute('browser')} />}
             {route === 'browser' && <Browser />}
+            {route === 'vision' && <Vision />}
             {route === 'autopilot' && <Autopilot />}
             {route === 'cards' && <Cards />}
             {route === 'players' && <Players />}

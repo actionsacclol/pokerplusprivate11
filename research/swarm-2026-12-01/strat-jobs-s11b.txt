@@ -1,0 +1,8 @@
+p_carry	{"id":"aggressive","reads":false,"env":{"__PROTO":{"carry":true}}}	proto
+p_open30	{"id":"aggressive","reads":false,"env":{"__PROTO":{"openSize":3}}}	proto2
+p_carryeq	{"id":"aggressive","reads":false,"env":{"__PROTO":{"carry":"eq"}}}	proto2
+p_mwev	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwCalled":"ev"}}}	proto3
+rss1	{"id":"aggressive","reads":false,"tuning":{"raiseSizeSense":1}}
+ccbtntight	{"id":"aggressive","reads":false,"charts":{"vsr:IP:call":"22-99, ATs-AJs, KTs+, QTs+, JTs, AQo","vsr:IP+1:call":"66-99, AJs, KQs"}}
+ccnone	{"id":"aggressive","reads":false,"charts":{"vsr:IP:call":"","vsr:IP+1:call":"","vsr:OOP:call":"","vsr:OOP+1:call":"","vsr:SB:call":""}}
+tbtight	{"id":"aggressive","reads":false,"charts":{"vsr:IP:3b-value":"QQ+, AKs, AKo","vsr:OOP:3b-value":"QQ+, AKs, AKo","vsr:BB:3b-value":"QQ+, AKs, AKo","vsr:SB:3b-value":"QQ+, AKs, AKo"}}

@@ -27,12 +27,16 @@ import type { ActionHumanize } from '@shared/poker/humanize';
 import { FOLD_RE, TABLE_URL_SIGNATURE } from '@shared/stake/labels';
 import { markFoldedByMissingCards } from '@shared/stake/liveness';
 import { DealtRingLock, HandEpoch } from '@shared/stake/dealtRing';
+import { HandMemory, duplicateCards, isReservedName, nameReadable, seatStatus, splitBoards, stableHash } from '@shared/stake/handState';
+import { ClockTracker, timeBankSeconds } from '@shared/stake/clock';
 import { readBlinds, readPot, readPrice, resolveStake, type RememberedStake } from '@shared/stake/price';
 import { extractorSource, type RawSeat, type RawTable } from '@shared/stake/extractor';
-import type { BrowserStatus, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
+import type { BrowserStatus, DomHandState, DomSeat, DomTable, TableRead, TurnState } from '@shared/types';
 import * as book from './cardBook';
 import { CdpSession, attachToPage, listTargets, type EvalTarget } from './cdp';
 import { logger } from './logger';
+import * as vision from './vision';
+import * as journal from './siteJournal';
 
 /**
  * Which page to attach to, and which frame inside it holds the table.
@@ -129,6 +133,13 @@ let lastStake: RememberedStake | null = null;
  */
 const ringLock = new DealtRingLock();
 const handEpoch = new HandEpoch();
+/** The hand's identity, button, frozen positions, folds and hero seat. See handState.ts. */
+const handMemory = new HandMemory();
+/** Watches the acting seat's timer bar from read to read, to turn a fraction into seconds. */
+const clockTracker = new ClockTracker();
+let readSeq = 0;
+/** When the current hero turn was first seen, keyed by its turnId. */
+let heroTurn: { id: string; since: number } | null = null;
 /**
  * The previous pass's board length and Call price, for catching an action bar
  * that has not caught up with a new street: the turn card is down, every
@@ -147,10 +158,19 @@ let lastState: ConnectionState = {
 };
 
 export function connectionState(): ConnectionState {
+  // The screen reader, when it is the active source, is the table.
+  if (vision.isActive()) return vision.connectionState();
   return { ...lastState, connected: session?.connected ?? false };
 }
 
 export async function connect(port: number): Promise<ConnectionState> {
+  // A transport retry from the loop while the screen reader is the source:
+  // there is no browser to reconnect, only a window to find again.
+  if (vision.isActive()) {
+    const st = vision.status();
+    if (st.profileId) await vision.target(st.profileId).catch(() => null);
+    return vision.connectionState();
+  }
   disconnect();
 
   const targets = await listTargets(port);
@@ -297,6 +317,7 @@ async function findFrame(): Promise<{ ok: boolean; url: string | null; message: 
  * socket every few seconds for as long as somebody browsed the lobby.
  */
 export async function refindFrame(): Promise<boolean> {
+  if (vision.isActive()) return true;
   if (!session?.connected) return false;
   const found = await findFrame();
   lastState = {
@@ -310,6 +331,32 @@ export async function refindFrame(): Promise<boolean> {
   return found.ok;
 }
 
+/**
+ * What the host page's currency switch says — its test id and its label.
+ *
+ * Read from Stake's own shell, not the poker frame: the Gold Coin room is
+ * served from a path that names no currency, so the frame cannot tell the two
+ * rooms apart and the page around it can. Null when there is no browser, the
+ * switch is not on the page, or the read fails; never a guess.
+ */
+export async function walletMarker(): Promise<string | null> {
+  if (vision.isActive() || !session?.connected) return null;
+  try {
+    const marker = await session.evaluate<string | null>(
+      `(() => {
+        const pick = (el) => (el ? ((el.getAttribute('data-testid') || '') + ' ' + (el.textContent || '').trim()).trim().slice(0, 80) : '');
+        const inGame = pick(document.querySelector('[data-testid^="in-game-currency"]'));
+        if (inGame) return inGame;
+        const wallet = pick(document.querySelector('[data-testid="neo-wallet-amount"]'));
+        return wallet || null;
+      })()`,
+    );
+    return typeof marker === 'string' && marker ? marker : null;
+  } catch {
+    return null;
+  }
+}
+
 export function disconnect(): void {
   session?.close();
   session = null;
@@ -318,6 +365,7 @@ export function disconnect(): void {
 }
 
 export function isConnected(): boolean {
+  if (vision.isActive()) return true;
   return (session?.connected ?? false) && frame !== null;
 }
 
@@ -334,6 +382,7 @@ export function isConnected(): boolean {
  * important thing happening at the moment it is taken.
  */
 export async function screenshot(): Promise<Buffer | null> {
+  if (vision.isActive()) return vision.screenshotPng();
   if (!session?.connected) return null;
   try {
     const result = (await session.send('Page.captureScreenshot', {
@@ -366,6 +415,9 @@ export async function inspect(): Promise<{
 
 /** The raw extractor output, for the diagnostics view. */
 export async function readRaw(heroUsername: string): Promise<RawTable> {
+  // Everything below this line is the EvenBet DOM. The screen reader fills in
+  // the same RawTable from pixels, and read() normalises both identically.
+  if (vision.isActive()) return vision.readRaw(heroUsername);
   if (!session?.connected) throw new Error('Not connected to the browser.');
   if (!frame) {
     const found = await findFrame();
@@ -405,7 +457,7 @@ export async function readRaw(heroUsername: string): Promise<RawTable> {
  * Deliberately the only thing in this file that writes to the page.
  */
 export async function clickOpen(human: ActionHumanize | null = null): Promise<boolean> {
-  if (!session?.connected || !frame) return false;
+  if (!isConnected()) return false;
 
   // Through `act`, deliberately. This used to carry its own inlined copy of
   // "which elements count as buttons", and that copy went stale: it looked at
@@ -444,7 +496,7 @@ export async function clickOpen(human: ActionHumanize | null = null): Promise<bo
  * Buying back in is deliberately still a human decision.
  */
 export async function clickSitBack(human: ActionHumanize | null = null): Promise<boolean> {
-  if (!session?.connected || !frame) return false;
+  if (!isConnected()) return false;
 
   const result = await act({ action: 'SIT-BACK', preset: null, amount: null, dryRun: false, human });
 
@@ -467,7 +519,61 @@ export async function clickSitBack(human: ActionHumanize | null = null): Promise
  * anything, which is how the sizing presets get verified against a live table
  * before the loop is ever armed.
  */
+/**
+ * Whether the table is being read off the screen (the Any Site reader) rather
+ * than from the page. The screen reader presses by coordinate and cannot see
+ * what the client did with the press, so its callers check the table afterwards.
+ */
+export function viaScreen(): boolean {
+  return vision.isActive();
+}
+
+/**
+ * Where the screen reader's bets came from (stack changes since the street
+ * began) and what started the hand; null on a page read. Goes on every screen
+ * decision, so a mispriced call can be traced from the record alone.
+ */
+export function screenLedger(): ReturnType<typeof vision.ledgerState> {
+  return vision.isActive() ? vision.ledgerState() : null;
+}
+
+/** Screen sites only: click a "Press anywhere to continue" between hands. What was clicked, or null. */
+export function screenContinue(): Promise<string | null> {
+  return vision.isActive() ? vision.pressContinue() : Promise.resolve(null);
+}
+
+/**
+ * The autopilot's side of the site journal: what it did with what the reader
+ * gave it (a turn passed safely, a stop). Only through the screen — a page
+ * read has its own record — and with a picture when asked.
+ */
+export function screenJournal(kind: string, data: Record<string, unknown>, picture = false): void {
+  if (!vision.isActive()) return;
+  journal.note(kind, { ...data, ledger: vision.ledgerState() });
+  if (picture) journal.shot(kind, vision.diagnosticPng);
+}
+
+/** Screen reader only: whether the site profile can tell whose turn it is, so a press is allowed. */
+export function screenCanPress(): boolean {
+  return vision.isActive() && vision.canPress();
+}
+
+/**
+ * What the screen reader is pointed at, for a session's first record — null on
+ * the page reader, whose site is its URL. Without it a screen-read session
+ * names its site as "vision://New site" and nothing else.
+ */
+export function screenSite(): Record<string, unknown> | null {
+  return vision.isActive() ? vision.siteRecord() : null;
+}
+
+/** Write the screen reader's read tallies into the journal and the open session. */
+export function flushReaderStats(why: string): void {
+  if (vision.isActive()) vision.flushStats(why);
+}
+
 export async function act(plan: ActionPlan): Promise<ActionOutcome> {
+  if (vision.isActive()) return vision.act(plan);
   if (!session?.connected || !frame) {
     return { ok: false, message: 'Not connected to the table.', clicked: [], plan: [], available: [], presets: [], scanned: 0, probe: [] };
   }
@@ -492,6 +598,9 @@ export async function act(plan: ActionPlan): Promise<ActionOutcome> {
  * session over decoration.
  */
 export async function idle(profile: { moves: number; minMs: number; maxMs: number; seed: number }): Promise<number> {
+  // The OS cursor is the user's too; drifting it while they may be using the
+  // machine is not decoration. The screen reader does not idle.
+  if (vision.isActive()) return 0;
   if (!session?.connected || !frame) return 0;
   const result = await session
     .evaluate<IdleOutcome>(idleSource(profile), frame)
@@ -566,7 +675,19 @@ export async function read(heroUsername: string): Promise<DomTable> {
    * worse outcome than any error message.
    */
   const isDealtInEarly = (s: RawSeat): boolean =>
-    !s.empty && (s.cards.length + s.faceDown > 0 || s.folded || (s.bet ?? 0) > 0);
+    !s.empty && !isReservedName(s.name) && (s.cards.length + s.faceDown > 0 || s.folded || (s.bet ?? 0) > 0);
+
+  // ── Hero, held through a name blackout ──────────────────────────────────
+  // The extractor finds hero by name; for a few seconds after a pot is pushed
+  // the client can print "Player N" on every seat. The seat hero was on is
+  // kept, at the same table, only while its name is unreadable.
+  const heroRes = handMemory.resolveHero(
+    raw.heroIndex,
+    raw.tableId ?? null,
+    raw.seats.map((s, i) => ({ index: i, name: s.name, empty: s.empty })),
+    Date.now(),
+  );
+  const heroIdx = heroRes.index;
 
   // ── Who is in the hand, for the whole hand ──────────────────────────────
   //
@@ -578,11 +699,18 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // the live test is the right one — the blinds go out before the cards.
   const anyCardsNow = raw.seats.some((s) => s.cards.length + s.faceDown > 0);
   const epoch = handEpoch.observe(raw.tableId ?? null, anyCardsNow, raw.board.length);
+  const rawHeroForEpoch = heroIdx >= 0 ? raw.seats[heroIdx] : null;
+  const seatFoldNow = (s: RawSeat): boolean => s.folded || (s.lastAction !== null && FOLD_RE.test(s.lastAction));
+  const handKey = handMemory.observe(
+    epoch,
+    rawHeroForEpoch && rawHeroForEpoch.cards.length === 2 ? rawHeroForEpoch.cards.map((c) => stableHash(c)) : [],
+    raw.seats.map((s, i) => ({ index: i, name: s.name, empty: s.empty, holding: s.cards.length + s.faceDown > 0, foldedNow: seatFoldNow(s) })),
+  );
   let dealtRing = anyCardsNow
     ? ringLock.resolve(
-        epoch,
+        handKey,
         ring,
-        raw.seats.map((s, i) => ({ index: i, name: s.name, empty: s.empty, dealtNow: isDealtInEarly(s) })),
+        raw.seats.map((s, i) => ({ index: i, name: s.name, empty: s.empty || isReservedName(s.name), dealtNow: isDealtInEarly(s) })),
       )
     : ring.filter((i) => isDealtInEarly(raw.seats[i]));
   const dealtSet = new Set(dealtRing);
@@ -637,7 +765,19 @@ export async function read(heroUsername: string): Promise<DomTable> {
     }
   }
 
-  if (dealerSeat >= 0 && dealerVia !== 'class') {
+  // Found once per hand and held: the chip is animated, and re-finding it on
+  // every pass moved the button mid-hand. Between hands it is free to move.
+  const viaSource = dealerVia === 'class' ? 'markup' : dealerVia === 'blind positions' ? 'blinds' : 'chip';
+  let positionSource: DomHandState['positionSource'] = dealerSeat >= 0 ? viaSource : null;
+  if (anyCardsNow) {
+    const held = handMemory.dealerSeat(dealerSeat, viaSource);
+    dealerSeat = held.seat;
+    positionSource = held.source;
+  }
+  // The chip is how this client is always read, so saying so on every frame
+  // was noise (it was on 1,038,231 of 1,038,235 frames). `positionSource`
+  // carries it; only the weaker fallbacks still warn.
+  if (dealerSeat >= 0 && (dealerVia === 'blind positions' || dealerVia === 'chip position, nearest occupied seat')) {
     warnings.push(`Dealer button located by ${dealerVia} rather than markup.`);
   }
 
@@ -679,22 +819,52 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // ── Cards ───────────────────────────────────────────────────────────────
   let unknownCards = 0;
   const nameCard = (svg: string, source: string): string | null => {
+    // The screen reader identifies its own cards: "=Ah" is a named card,
+    // "?board3" one nothing taught matches. Neither is an SVG.
+    if (svg.startsWith('=')) return svg.slice(1);
+    if (svg.startsWith('?')) {
+      unknownCards++;
+      return null;
+    }
     const c = book.identify(svg, source);
     if (!c) unknownCards++;
     return c;
   };
 
-  const board = raw.board.map((svg, i) => nameCard(svg, `board ${i + 1}`)).filter((c): c is string => !!c);
-  if (board.length !== raw.board.length) {
+  // By row, so a run-it-twice showdown is two boards rather than one 10-card
+  // list with the shared cards repeated. Run one is the board.
+  // Rows only when there are more cards than one board can hold: a turn card
+  // still in flight sits on its own row for a pass, and splitting on that
+  // would solve the flop on the turn.
+  const rawRows = raw.boardRows && raw.boardRows.flat().length > 5 ? raw.boardRows : [raw.board];
+  let boardSeen = 0;
+  let boardNamed = 0;
+  const namedRows = rawRows.map((row) =>
+    row
+      .map((svg) => {
+        boardSeen++;
+        const c = nameCard(svg, `board ${boardSeen}`);
+        if (c) boardNamed++;
+        return c;
+      })
+      .filter((c): c is string => !!c),
+  );
+  const split = splitBoards(namedRows);
+  const board = split.board;
+  if (boardNamed !== boardSeen) {
     // A board read with a card missing is not a shorter board — it is the
     // wrong board, and solving it would answer a hand nobody is playing.
-    blocking = `${raw.board.length - board.length} of ${raw.board.length} community cards are not in the card book yet.`;
+    blocking = `${boardSeen - boardNamed} of ${boardSeen} community cards are not in the card book yet.`;
+  }
+  if (board.length === 1 || board.length === 2) {
+    // Mid-deal: the flop lands one card at a time.
+    blocking = blocking ?? 'The flop is still being dealt.';
   }
 
   const seats: DomSeat[] = [];
   for (let k = 0; k < raw.seats.length; k++) {
     const s = raw.seats[k];
-    const hero = k === raw.heroIndex;
+    const hero = k === heroIdx;
     const cards = s.cards
       .map((svg, i) => nameCard(svg, hero ? `your card ${i + 1}` : `${s.name ?? `seat ${k + 1}`} card ${i + 1}`))
       .filter((c): c is string => !!c);
@@ -718,9 +888,18 @@ export async function read(heroUsername: string): Promise<DomTable> {
       // folds in a session, a badge reading "Fold" reverted to a live action
       // twice. The original selector is kept in front of it — when it does
       // match it is the more direct evidence — and this stands behind it.
-      folded: s.folded || (s.lastAction !== null && FOLD_RE.test(s.lastAction)),
-      dealtIn: dealtRing.includes(k),
+      // Held for the hand: the badge fades after about a second and a half,
+      // and the seat used to come back as live on the same street.
+      // Not hero's: hero's cards are drawn outside the seat, so "holding no
+      // cards" cannot clear a stale badge from the last hand, and a hero
+      // stuck folded never gets its cards opened.
+      folded: anyCardsNow && k !== heroIdx
+        ? handMemory.foldedFor({ index: k, name: s.name, empty: s.empty, holding: s.cards.length + s.faceDown > 0, foldedNow: seatFoldNow(s) })
+        : seatFoldNow(s),
+      dealtIn: dealtRing.includes(k) && !isReservedName(s.name),
       active: s.active,
+      onClock: !!s.clock && !s.empty,
+      clockFill: s.clockFill ?? null,
       dealer: k === dealerSeat,
       hero,
       position: positions.get(k) ?? null,
@@ -734,15 +913,25 @@ export async function read(heroUsername: string): Promise<DomTable> {
   // blinds came back as live opponents in every preflop re-raise pot.
   markFoldedByMissingCards(seats);
 
-  const heroSeat = raw.heroIndex >= 0 ? seats[raw.heroIndex] : null;
-  const rawHero = raw.heroIndex >= 0 ? raw.seats[raw.heroIndex] : null;
+  const heroSeat = heroIdx >= 0 ? seats[heroIdx] : null;
+  const rawHero = heroIdx >= 0 ? raw.seats[heroIdx] : null;
 
+  if (heroSeat && heroRes.identifiedBy === 'held') {
+    warnings.push("Your seat's name is not readable this pass; holding the seat you were last found on.");
+  }
   if (!heroSeat) {
     warnings.push(
       heroUsername
         ? `No seat named "${heroUsername}". Check the username in Settings — it must match the table exactly.`
         : 'Set your table username in Settings so your seat can be found.',
     );
+  }
+  if (heroSeat && heroSeat.cards.length > 2) {
+    blocking = `Your hand read as ${heroSeat.cards.length} cards (${heroSeat.cards.join(' ')}) — a read caught mid-animation.`;
+  }
+  const dup = duplicateCards(heroSeat?.cards ?? [], board);
+  if (dup.length) {
+    blocking = `${dup.join(', ')} read twice between your hand and the board — a read caught mid-animation.`;
   }
   if (heroSeat && heroSeat.cards.length === 1) {
     // Almost always a read that landed mid-flip: the client turns the two hole
@@ -756,6 +945,10 @@ export async function read(heroUsername: string): Promise<DomTable> {
         : 'Only one of your hole cards could be identified.';
   }
 
+  // The seat the client's own timer is on. Reported, and deliberately not fed
+  // into the turn decision below — see RawSeat.clock.
+  const clockSeat = raw.seats.findIndex((s) => !!s.clock && !s.empty);
+
   // ── Turn ────────────────────────────────────────────────────────────────
   const buttons = raw.buttons.filter((b) => !b.disabled).map((b) => b.label);
   const presets = raw.presets.filter((b) => !b.disabled).map((b) => b.label);
@@ -765,9 +958,19 @@ export async function read(heroUsername: string): Promise<DomTable> {
 
   let turn: TurnState;
   if (!anyCards) turn = 'no-hand';
-  else if (buttons.length > 0 || heroActive) turn = 'ours';
+  else if (buttons.length > 0 || (heroActive && !heroSeat?.folded)) turn = 'ours';
   else if (anyoneActive) turn = 'theirs';
   else turn = 'unknown';
+
+  // ── Positions, frozen for the hand ──────────────────────────────────────
+  // Recomputed while the deal settles, then held from hero's first turn or
+  // the flop, whichever comes first, so a late redraw cannot relabel anyone.
+  if (anyCardsNow) {
+    const live = new Map<number, string>();
+    for (const st of seats) if (st.position) live.set(st.index, st.position);
+    const fixed = handMemory.positions(live, turn === 'ours' || raw.board.length >= 3);
+    for (const st of seats) st.position = fixed.get(st.index) ?? null;
+  }
 
   // ── Price ───────────────────────────────────────────────────────────────
   // Decided by the action bar, falling back to the chips only when the bar is
@@ -779,7 +982,13 @@ export async function read(heroUsername: string): Promise<DomTable> {
     heroBet: num(rawHero?.bet),
   });
   const toCall = price.toCall;
-  if (price.blocking) blocking = price.blocking;
+  if (price.blocking) {
+    blocking = price.blocking;
+    // On a site with no printed bets the price came from stack changes; say why
+    // there was none, so the report shows the cause and not only the symptom.
+    const ls = vision.isActive() ? vision.ledgerState() : null;
+    if (ls && ls.why) blocking += ` Bets from stack changes are not known yet: ${ls.why}.`;
+  }
 
   // ── A price the last street left behind ─────────────────────────────────
   //
@@ -867,6 +1076,115 @@ export async function read(heroUsername: string): Promise<DomTable> {
     );
   }
 
+  // ── The hand, as one object ─────────────────────────────────────────────
+  const viewTable = raw.seats.length > 0;
+  const seatOf = (pos: string): number => seats.find((st) => st.position === pos)?.index ?? -1;
+  const heroCardsNow = heroSeat?.cards ?? [];
+  const showdown = seats.some((st) => !st.hero && st.cards.length > 0);
+  const phase: DomHandState['phase'] = !anyCards
+    ? 'between_hands'
+    : board.length === 1 || board.length === 2 || (heroSeat && !heroSeat.folded && heroCardsNow.length < 2)
+      ? 'dealing'
+      : showdown
+        ? 'showdown'
+        : 'betting';
+  const turnId =
+    turn === 'ours' && anyCards
+      ? stableHash([handKey, board.join(''), heroCardsNow.join(''), Math.round((toCall / chipsPerBB) * 100), Math.round((potTotal / chipsPerBB) * 100), Math.round((heroSeat?.stackBB ?? 0) * 100)])
+      : null;
+  if (turnId) {
+    if (!heroTurn || heroTurn.id !== turnId) heroTurn = { id: turnId, since: Date.now() };
+  } else {
+    heroTurn = null;
+  }
+  const handLive = anyCards;
+  const seatStatusMap: DomHandState['seatStatus'] = {};
+  for (const st of seats) {
+    const rs = raw.seats[st.index];
+    seatStatusMap[st.index] = {
+      status: seatStatus({
+        empty: st.empty,
+        name: rs.name,
+        dealtIn: st.dealtIn,
+        folded: st.folded,
+        stackBB: st.stackBB,
+        stackReadable: typeof rs.stack === 'number' && Number.isFinite(rs.stack),
+        handLive,
+      }),
+      nameReadable: nameReadable(rs.name),
+    };
+    if (st.hero && raw.sitBackButton) seatStatusMap[st.index].status = 'sitting_out';
+  }
+  const lim = raw.betInput && !raw.betInput.disabled ? raw.betInput : null;
+  const hand: DomHandState = {
+    handId: anyCards ? handKey : null,
+    handNumber: handMemory.handNumber,
+    seq: ++readSeq,
+    stateHash: '',
+    turnId,
+    heroTurnSince: turnId && heroTurn ? heroTurn.since : null,
+    view: viewTable ? 'table' : 'no_table',
+    phase,
+    dealerSeat,
+    sbSeat: seatOf('SB'),
+    bbSeat: seatOf('BB'),
+    positionSource,
+    positionsFrozen: handMemory.positionsFrozen,
+    heroIdentifiedBy: heroRes.identifiedBy,
+    boards: split.boards,
+    runItTwice: split.runItTwice,
+    boardComplete: board.length === 0 || board.length >= 3,
+    holeCardsComplete: heroCardsNow.length === 2,
+    betLimits:
+      lim && bigBlind > 0 && (lim.min !== null || lim.max !== null)
+        ? { minBB: lim.min !== null ? lim.min / chipsPerBB : null, maxBB: lim.max !== null ? lim.max / chipsPerBB : null }
+        : null,
+    seatStatus: seatStatusMap,
+  };
+  hand.stateHash = stableHash([
+    hand.handId,
+    turn,
+    board,
+    heroCardsNow,
+    Math.round(potTotal * 100),
+    Math.round(toCall * 100),
+    seats.map((st) => [st.name, Math.round(st.stackBB * 100), Math.round(st.betBB * 100), st.folded, st.position, st.lastAction]),
+    buttons,
+  ]);
+
+  // Outside a table (the lobby, say) the stake labels in the lobby read as
+  // presets. Nothing there is an action.
+  const outButtons = viewTable ? buttons : [];
+  const outPresets = viewTable ? presets : [];
+
+  // A read the app refuses to act on, when it came off the screen reader, is
+  // the commonest way a new site fails — and the refusal is made up here, above
+  // the reader, so the site journal never heard of it. Seen on the first live
+  // check (2026-12-01): a site whose Call button prints no amount reads a price
+  // of zero, every press is refused, and the journal said the read was clean.
+  // Only on hero's turn (the mid-animation ones clear by themselves) and once
+  // per distinct reason, with a picture.
+  if (blocking && turn === 'ours' && vision.isActive()) {
+    const wrote = journal.noteOnChange(
+      'blocked',
+      blocking.replace(/[0-9]+(?:\.[0-9]+)?/g, '#').slice(0, 80),
+      'read-blocked',
+      {
+        reason: blocking,
+        buttons,
+        presets: presets.length,
+        potChips: potTotal,
+        toCallChips: toCall,
+        chipsPerBB,
+        seatsWithBet: seats.filter((s) => s.betBB > 0).length,
+        seats: seats.length,
+        ledger: vision.ledgerState(),
+      },
+      10_000,
+    );
+    if (wrote) journal.shot('read-blocked', vision.diagnosticPng);
+  }
+
   return {
     at: raw.at,
     ms: Date.now() - started,
@@ -874,7 +1192,7 @@ export async function read(heroUsername: string): Promise<DomTable> {
     seats,
     seatCount: raw.seats.length,
     dealtIn: n,
-    heroIndex: raw.heroIndex,
+    heroIndex: heroIdx,
     heroPosition: heroSeat?.position ?? null,
     board,
     potBB: potTotal / chipsPerBB,
@@ -895,9 +1213,9 @@ export async function read(heroUsername: string): Promise<DomTable> {
     chipsPerBB,
     blindsCarried: resolved.carried,
     turn,
-    buttons,
-    presets,
-    hasBetInput: !!raw.betInput && !raw.betInput.disabled,
+    buttons: outButtons,
+    presets: outPresets,
+    hasBetInput: viewTable && !!raw.betInput && !raw.betInput.disabled,
     dealOptions:
       raw.dealAccept || raw.dealDecline
         ? { accept: raw.dealAccept?.label ?? null, decline: raw.dealDecline?.label ?? null }
@@ -927,6 +1245,13 @@ export async function read(heroUsername: string): Promise<DomTable> {
     warnings,
     blocking,
     unknownCards,
+    hand,
+    clock: clockTracker.observe({
+      seat: clockSeat >= 0 ? clockSeat : null,
+      fill: clockSeat >= 0 ? (raw.seats[clockSeat].clockFill ?? null) : null,
+      at: Date.now(),
+    }),
+    timeBankSec: timeBankSeconds(raw.timeBank),
   };
 }
 

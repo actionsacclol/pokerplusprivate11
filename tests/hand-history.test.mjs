@@ -167,3 +167,44 @@ test('an inferred check has no timing of its own', () => {
   const bet = out.find((e) => e.kind === 'act' && e.action === 'BET');
   assert.ok(bet && bet.sinceLastMs > 0, 'the observed bet does');
 });
+
+// ── An open made before the hand was seen to start ───────────────────────────
+//
+// Since 2.7.0 a hand does not open until cards are seen. A hero who is first to
+// act can have clicked by then, so the first read of the hand already shows the
+// raise in front of the seat. It used to be written down as "POST 2.5" and then
+// a CHECK — three of hero's five opens in the one 2.7.0 session on record.
+
+test('chips beyond a big blind at the deal are an action, not a post', () => {
+  const hh = new HandHistoryBuilder();
+  const out = hh.feed(
+    read(
+      1000,
+      threeHanded({
+        0: { betBB: 2.5, betSource: 'nearest', stackBB: 97.5 },
+        1: { betBB: 0.5, betSource: 'nearest', stackBB: 99.5 },
+        2: { betBB: 1, betSource: 'nearest', stackBB: 99 },
+      }),
+      { potBB: 4 },
+    ),
+  );
+  assert.deepEqual(acts(out), ['1:POST0.5', '2:POST1', '0:RAISE2.5']);
+  const raise = out.find((e) => e.kind === 'act' && e.action === 'RAISE');
+  assert.equal(raise.toBB, 2.5);
+  assert.equal(raise.sinceLastMs, null, 'made before the hand was seen, so there is no clock for it');
+});
+
+test('a blind that raised before the deal read is a post plus a raise', () => {
+  const hh = new HandHistoryBuilder();
+  const out = hh.feed(
+    read(
+      1000,
+      threeHanded({
+        1: { betBB: 3, betSource: 'nearest', stackBB: 97 },
+        2: { betBB: 1, betSource: 'nearest', stackBB: 99 },
+      }),
+      { potBB: 4 },
+    ),
+  );
+  assert.deepEqual(acts(out), ['1:POST0.5', '2:POST1', '1:RAISE2.5']);
+});

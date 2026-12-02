@@ -1,0 +1,159 @@
+STAGE C:/Users/Krypt/Desktop/pokerai/research/swarm-2026-12-01/field-stage/round-0918
+cohorts: 1.8.0 <=09-13 | 1.8.0 >=09-14 | 2.5.0 | ?   ("1.8.0 >=09-14" may be 1.9.0 builds reporting a stale version string)
+
+T0 MODES
+  1.8.0 <=09-13  sessions 65, assistant-mode 10 (decisions 81, hand events 2), mcp-act observations 0; non-post acts 40740: sinceLastMs set 0 (0.0%), thinkMs set 0
+  1.8.0 >=09-14  sessions 25, assistant-mode 7 (decisions 590, hand events 0), mcp-act observations 0; non-post acts 30039: sinceLastMs set 0 (0.0%), thinkMs set 0
+  2.5.0          sessions 19, assistant-mode 0 (decisions 0, hand events 0), mcp-act observations 0; non-post acts 26005: sinceLastMs set 0 (0.0%), thinkMs set 0
+  ?              sessions 5, assistant-mode 1 (decisions 31, hand events 3), mcp-act observations 0; non-post acts 0: sinceLastMs set 0 (0.0%), thinkMs set 0
+
+T1 BLIND CARRY — fold-only hands grouped by what hero actually POSTED (hand-history), booked hand.resultBB
+  1.8.0 <=09-13  BB post (expect -1.00)   n=  210 mean= -0.94  ==-post  96.7%  ==0    6 (first hand of session: 6)  >0: 1 hands, +6.5bb  | history ledger mean=-0.96
+  1.8.0 <=09-13  SB post (expect -0.50)   n=  373 mean= -0.28  ==-post  94.9%  ==0   17 (first hand of session: 3)  >0: 2 hands, +74.0bb  | history ledger mean=-0.12
+  1.8.0 <=09-13  no post (expect 0.00)    n= 1637 mean=  0.00  ==-post  99.8%  ==0 1633 (first hand of session: 16)  >0: 2 hands, +57.0bb  | history ledger mean=0.13
+  1.8.0 >=09-14  BB post (expect -1.00)   n=  177 mean= -0.64  ==-post  98.9%  ==0    1 (first hand of session: 1)  >0: 1 hands, +61.5bb  | history ledger mean=-0.65
+  1.8.0 >=09-14  SB post (expect -0.50)   n=  268 mean= -0.47  ==-post  94.4%  ==0   15 (first hand of session: 1)  >0: 0 hands, +0.0bb  | history ledger mean=-0.50
+  1.8.0 >=09-14  no post (expect 0.00)    n= 1351 mean=  0.00  ==-post 100.0%  ==0 1351 (first hand of session: 2)  >0: 0 hands, +0.0bb  | history ledger mean=0.14
+  2.5.0          BB post (expect -1.00)   n=  164 mean= -0.97  ==-post  97.0%  ==0    5 (first hand of session: 5)  >0: 0 hands, +0.0bb  | history ledger mean=-1.00
+  2.5.0          SB post (expect -0.50)   n=  227 mean= -0.47  ==-post  94.7%  ==0   12 (first hand of session: 1)  >0: 0 hands, +0.0bb  | history ledger mean=-0.50
+  2.5.0          no post (expect 0.00)    n= 1130 mean=  0.01  ==-post  99.9%  ==0 1129 (first hand of session: 2)  >0: 1 hands, +12.5bb  | history ledger mean=0.05
+
+T1b LEDGER AGREEMENT — autopilot hand.resultBB vs hand-history hero deltaBB (hands with a decision)
+  1.8.0 <=09-13  n= 3040 agree(<=0.05bb) 98.3%  mean |diff| 0.11bb  |diff|>5bb: 7
+  1.8.0 >=09-14  n= 2352 agree(<=0.05bb) 98.8%  mean |diff| 0.09bb  |diff|>5bb: 3
+  2.5.0          n= 2087 agree(<=0.05bb) 97.5%  mean |diff| 0.15bb  |diff|>5bb: 6
+
+T2 POSITION LOCK — frames.jsonl, per hand: does any occupied seat carry more than one position label while cards are out?
+  2.5.0          hands 250 (14816 in-hand frames): a seat changed label in 250 hands (100.0%), hero's own label in 222; seat-hand pairs 1907, rotated 1187; dealer flag on >1 seat in 201 hands; decision.position changed inside an engine hand: 0/250
+         2026-09-16T16-31-48 H1 seat 1|Player 1: BB -> HJ
+         2026-09-16T16-31-48 H1 seat 5|iyainaja44: CO -> HJ
+         2026-09-16T16-31-48 H2 seat 2|Maanmaan2: CO -> BTN
+         2026-09-16T16-31-48 H2 seat 5|iyainaja44: HJ -> CO -> BB
+
+T3 TOP-UPS / BUILDER RULES
+  1.8.0 <=09-13  rebuy events 6 [["top-up after the next hand was dealt",6]]  history hands 3150, hand-ends 3148, with matchedPotBB 0, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 68;  FOLD after river CALL 4
+  1.8.0 >=09-14  rebuy events 3 [["top-up after the next hand was dealt",3]]  history hands 2404, hand-ends 2404, with matchedPotBB 0, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 73;  FOLD after river CALL 1
+  2.5.0          rebuy events 4 [["top-up after the next hand was dealt",4]]  history hands 2138, hand-ends 2133, with matchedPotBB 0, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 75;  FOLD after river CALL 6
+  ?              rebuy events 0 []  history hands 0, hand-ends 0, with matchedPotBB 0, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 0;  FOLD after river CALL 0
+
+T4 LIVE VILLAINS in re-raised pots — hero opened, then decides again preflop
+  1.8.0 <=09-13  n=103 mean recorded villains 2.73 vs 2.11 un-folded by history; recorded > history 56 (54.4%), equal 38.8%
+         2 rec / 1 hist: 17 | 3 rec / 2 hist: 16 | 2 rec / 2 hist: 14 | 1 rec / 1 hist: 11 | 3 rec / 3 hist: 8 | 3 rec / 1 hist: 6 | 4 rec / 4 hist: 6 | 4 rec / 2 hist: 5
+         AA/KK: KdKc v=5 live=4 eq=0.23 RAISE ; AsAd v=4 live=4 eq=0.50 RAISE ; AsAh v=1 live=1 eq=0.82 RAISE ; KsKh v=2 live=1 eq=0.49 RAISE ; AsAd v=3 live=1 eq=0.49 RAISE ; KdKs v=3 live=2 eq=0.37 RAISE ; AsAh v=2 live=2 eq=0.69 RAISE ; KhKs v=4 live=4 eq=0.28 RAISE
+  1.8.0 >=09-14  n=56 mean recorded villains 1.61 vs 1.64 un-folded by history; recorded > history 0 (0.0%), equal 96.4%
+         1 rec / 1 hist: 29 | 2 rec / 2 hist: 19 | 3 rec / 3 hist: 5 | 1 rec / 2 hist: 1 | 2 rec / 3 hist: 1 | 5 rec / 5 hist: 1
+         AA/KK: KdKs v=1 live=1 eq=0.28 RAISE
+  2.5.0          n=65 mean recorded villains 2.00 vs 2.11 un-folded by history; recorded > history 0 (0.0%), equal 89.2%
+         1 rec / 1 hist: 23 | 2 rec / 2 hist: 19 | 3 rec / 3 hist: 11 | 4 rec / 4 hist: 5 | 2 rec / 3 hist: 2 | 1 rec / 2 hist: 2 | 3 rec / 4 hist: 2 | 4 rec / 5 hist: 1
+         AA/KK: KhKs v=1 live=1 eq=0.63 RAISE ; KhKc v=1 live=1 eq=0.68 RAISE
+
+T5 OVER-COVERING PRICE — acted decisions with toCallBB > hero stack; which price does requiredEquity match?
+  1.8.0 <=09-13  facing-bet decisions 3496, toCall > stack 51 (FOLD 45); requiredEquity matches the CAPPED price 0, the UNCAPPED price 24, indistinguishable/other 27
+         2026-09-09T19-31-34 preflop JdTd toCall=216 stack=92.5 pot=230.5 req=0.484 (uncapped 0.48, capped 0.46) eq=0.217 FOLD
+         2026-09-09T20-12-26 turn JhJc toCall=34 stack=30 pot=70.5 req=0.325 (uncapped 0.33, capped 0.31) eq=0.192 FOLD
+         2026-09-09T20-12-26 preflop 6s4s toCall=45.5 stack=25.5 pot=60.5 req=0.429 (uncapped 0.43, capped 0.39) eq=0.195 FOLD
+  1.8.0 >=09-14  facing-bet decisions 2664, toCall > stack 24 (FOLD 22); requiredEquity matches the CAPPED price 0, the UNCAPPED price 10, indistinguishable/other 14
+         2026-09-13T18-17-37 preflop Ah6h toCall=98.5 stack=34.5 pot=104 req=0.486 (uncapped 0.49, capped 0.46) eq=0.3 FOLD
+         2026-09-13T21-07-14 preflop Qs6s toCall=157.5 stack=101.5 pot=266.5 req=0.371 (uncapped 0.37, capped 0.33) eq=0.154 FOLD
+         2026-09-13T21-07-14 preflop AdKc toCall=201 stack=58 pot=222 req=0.475 (uncapped 0.48, capped 0.42) eq=0.088 RAISE
+  2.5.0          facing-bet decisions 2370, toCall > stack 33 (FOLD 29); requiredEquity matches the CAPPED price 15, the UNCAPPED price 0, indistinguishable/other 18
+         2026-09-16T16-31-48 preflop 2h3d toCall=56 stack=15 pot=57.5 req=0.476 (uncapped 0.49, capped 0.48) eq=0.124 FOLD
+         2026-09-16T18-17-13 preflop Qs8d toCall=236 stack=69 pot=242.5 req=0.478 (uncapped 0.49, capped 0.48) eq=0.111 FOLD
+         2026-09-16T18-17-13 preflop Qs8d toCall=236 stack=69 pot=242 req=0.479 (uncapped 0.49, capped 0.48) eq=0.133 FOLD
+  ?              facing-bet decisions 155, toCall > stack 3 (FOLD 2); requiredEquity matches the CAPPED price 0, the UNCAPPED price 3, indistinguishable/other 0
+         2026-09-12T23-55-08 river QsKd toCall=22 stack=10.5 pot=44 req=0.333 (uncapped 0.33, capped 0.24) eq=0.133 FOLD
+         2026-09-12T23-55-08 preflop TsKh toCall=136 stack=15 pot=141 req=0.491 (uncapped 0.49, capped 0.43) eq=0.39 FOLD
+         2026-09-13T00-16-33 turn 9sTc toCall=45.5 stack=9 pot=197 req=0.188 (uncapped 0.19, capped 0.05) eq=0.722 ALL-IN
+
+T6 PRESET SIZING — logged played.exactBB vs hero's observed act.toBB; "off" = beyond max(0.6bb, 10%)
+  1.8.0 <=09-13  postflop BET other     clicks    1, matched    0, ok    0 (0.0%), logged LESS than observed 0, logged MORE 0, median rel diff n/a
+  1.8.0 <=09-13  postflop BET pot-%     clicks  339, matched  317, ok  282 (89.0%), logged LESS than observed 13, logged MORE 22, median rel diff 0.00
+         2026-09-09T21-45-43 river preset="50% Pot" logged exactBB=5.75 observed toBB=5
+         2026-09-09T21-45-43 river preset="50% Pot" logged exactBB=20.5 observed toBB=17
+         2026-09-09T21-45-43 river preset="50% Pot" logged exactBB=7 observed toBB=6
+  1.8.0 <=09-13  postflop RAISE pot-%   clicks    5, matched    4, ok    4 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.08
+  1.8.0 <=09-13  preflop RAISE N-BB     clicks  353, matched  350, ok  350 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.00
+  1.8.0 <=09-13  preflop RAISE other    clicks   12, matched   12, ok    9 (75.0%), logged LESS than observed 3, logged MORE 0, median rel diff 0.02
+         2026-09-10T17-26-15 preflop preset="Max" logged exactBB=82.5 observed toBB=97.5
+         2026-09-12T22-16-17 preflop preset="Max" logged exactBB=113 observed toBB=216
+         2026-09-12T22-16-17 preflop preset="Max" logged exactBB=76.5 observed toBB=254
+  1.8.0 >=09-14  postflop BET pot-%     clicks  249, matched  224, ok  202 (90.2%), logged LESS than observed 9, logged MORE 13, median rel diff 0.00
+         2026-09-13T18-17-37 turn preset="75% Pot" logged exactBB=7 observed toBB=8
+         2026-09-13T21-36-50 flop preset="50% Pot" logged exactBB=12.25 observed toBB=14
+         2026-09-14T03-13-36 river preset="33% Pot" logged exactBB=8.75 observed toBB=7
+  1.8.0 >=09-14  postflop RAISE pot-%   clicks    4, matched    4, ok    3 (75.0%), logged LESS than observed 1, logged MORE 0, median rel diff 0.06
+         2026-09-15T11-10-53 flop preset="75% Pot" logged exactBB=7.5 observed toBB=9
+  1.8.0 >=09-14  preflop RAISE N-BB     clicks  247, matched  244, ok  244 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.00
+  1.8.0 >=09-14  preflop RAISE other    clicks    2, matched    2, ok    0 (0.0%), logged LESS than observed 2, logged MORE 0, median rel diff 0.48
+         2026-09-14T17-42-05 preflop preset="Max" logged exactBB=63.5 observed toBB=122.5
+         2026-09-14T19-20-42 preflop preset="Max" logged exactBB=105 observed toBB=160
+  2.5.0          postflop BET other     clicks    2, matched    0, ok    0 (0.0%), logged LESS than observed 0, logged MORE 0, median rel diff n/a
+  2.5.0          postflop BET pot-%     clicks  235, matched  215, ok  198 (92.1%), logged LESS than observed 13, logged MORE 4, median rel diff 0.00
+         2026-09-16T20-44-38 turn preset="75% Pot" logged exactBB=16.25 observed toBB=19
+         2026-09-16T01-11-04 flop preset="75% Pot" logged exactBB=6.25 observed toBB=7
+         2026-09-16T03-25-15 turn preset="75% Pot" logged exactBB=5.25 observed toBB=6
+  2.5.0          preflop RAISE N-BB     clicks  204, matched  200, ok  200 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.00
+  2.5.0          preflop RAISE other    clicks    8, matched    8, ok    5 (62.5%), logged LESS than observed 3, logged MORE 0, median rel diff 0.03
+         2026-09-16T16-31-48 preflop preset="Max" logged exactBB=49.5 observed toBB=93
+         2026-09-16T23-23-38 preflop preset="Max" logged exactBB=32 observed toBB=117.5
+         2026-09-17T06-54-13 preflop preset="Max" logged exactBB=83 observed toBB=111
+
+T7 BOARD PAIR LABELLED AS HERO'S — all postflop decisions; hero has no pocket pair and pairs no board card, yet the label claims a made pair+
+  1.8.0 <=09-13  postflop decisions 4243, paired boards 1471, paired board & hero pairs nothing 766, mislabelled 586 (76.5% of those)
+         BAD  2026-09-09T18-46-13 5hAh on QhKcKs -> "Top pair, top kicker + backdoor flush" FOLD
+         BAD  2026-09-09T19-31-34 QsKs on 6cJsThJc -> "Top pair, top kicker + open-ended straight draw" CHECK
+         BAD  2026-09-09T19-31-34 QsKs on 6cJsThJc -> "Top pair, top kicker + open-ended straight draw" CALL
+         BAD  2026-09-09T19-31-34 QsKs on 6cJsThJc8s -> "Top pair, top kicker" CHECK
+         e.g. Tc6c on Qc4h8c4d -> "Third pair, good kicker + flush draw"
+         e.g. Tc6c on Qc4h8c4d -> "Third pair, good kicker + flush draw"
+         e.g. Tc6c on Qc4h8c4d -> "Third pair, good kicker + flush draw"
+  1.8.0 >=09-14  postflop decisions 11203, paired boards 3318, paired board & hero pairs nothing 1989, mislabelled 1490 (74.9% of those)
+         BAD  2026-09-13T18-17-37 TdJd on 4s4d2c -> "Top pair, good kicker + backdoor flush" CHECK
+         BAD  2026-09-13T18-17-37 TdJd on 4s4d2c -> "Top pair, good kicker + backdoor flush" CALL
+         BAD  2026-09-13T18-17-37 TdJd on 4s4d2cQs -> "Second pair, good kicker" BET
+         BAD  2026-09-13T18-17-37 Ks7s on 3d8dTh4c3s -> "Weak pair, top kicker" CHECK
+         e.g. 3hAs on 4h6h2dTh4d -> "Third pair, top kicker"
+         e.g. TdJd on 4s4d2c -> "Top pair, good kicker + backdoor flush"
+         e.g. TdJd on 4s4d2c -> "Top pair, good kicker + backdoor flush"
+  2.5.0          postflop decisions 1013, paired boards 292, paired board & hero pairs nothing 172, mislabelled 123 (71.5% of those)
+         BAD  2026-09-16T16-31-48 KcJc on 9dTs9h -> "Second pair, top kicker + gutshot" CALL
+         BAD  2026-09-16T16-31-48 KcJc on 9dTs9h8s -> "Second pair, top kicker + open-ended straight draw" FOLD
+         BAD  2026-09-16T18-17-13 AdTd on Kh7h7d -> "Second pair, top kicker + backdoor flush" CHECK
+         BAD  2026-09-16T18-17-13 As9s on 2dQh3h3c -> "Second pair, top kicker" CHECK
+         e.g. KcJc on 9dTs9h -> "Second pair, top kicker + gutshot"
+         e.g. KcJc on 9dTs9h8s -> "Second pair, top kicker + open-ended straight draw"
+         e.g. AdTd on Kh7h7d -> "Second pair, top kicker + backdoor flush"
+  ?              postflop decisions 115, paired boards 40, paired board & hero pairs nothing 14, mislabelled 12 (85.7% of those)
+         BAD  2026-09-12T23-55-08 QsKd on TcTs3d -> "Top pair, top kicker" BET
+         BAD  2026-09-12T23-55-08 QsKd on TcTs3d6h -> "Top pair, top kicker" BET
+         BAD  2026-09-12T23-55-08 QsKd on TcTs3d6h8s -> "Top pair, top kicker" BET
+         BAD  2026-09-12T23-55-08 QsKd on TcTs3d6h8s -> "Top pair, top kicker" FOLD
+         e.g. QsKd on TcTs3d -> "Top pair, top kicker"
+         e.g. QsKd on TcTs3d6h -> "Top pair, top kicker"
+         e.g. QsKd on TcTs3d6h8s -> "Top pair, top kicker"
+
+T8 FAILED BLIND READ
+  1.8.0 <=09-13  sessions 65 (with hands 51); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 1; stops 54: "could not read the blinds" 0, "stake changed" 0
+  1.8.0 >=09-14  sessions 25 (with hands 15); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 0; stops 18: "could not read the blinds" 6, "stake changed" 0
+         2026-09-13T21-07-14 hands=24 net=-45.0 blinds=0.01/0.02 t=1624s
+         2026-09-13T21-36-50 hands=129 net=-21.5 blinds=0.01/0.02 t=7007s
+         2026-09-14T17-42-05 hands=102 net=11.0 blinds=0.01/0.02 t=5092s
+         2026-09-14T19-20-42 hands=220 net=-23.0 blinds=0.01/0.02 t=14533s
+         2026-09-15T01-27-24 hands=525 net=42.5 blinds=0.01/0.02 t=34067s
+         2026-09-15T17-40-53 hands=18 net=-94.5 blinds=0.01/0.02 t=1438s
+  2.5.0          sessions 19 (with hands 19); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 0; stops 17: "could not read the blinds" 3, "stake changed" 0
+         2026-09-16T07-36-03 hands=122 net=-76.8 blinds=0.05/0.1 t=7520s
+         2026-09-16T11-27-10 hands=15 net=-45.5 blinds=0.01/0.02 t=622s
+         2026-09-17T14-17-46 hands=338 net=-61.0 blinds=0.01/0.02 t=23226s
+  ?              sessions 5 (with hands 5); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 1; stops 3: "could not read the blinds" 0, "stake changed" 1
+
+T9 STOP-LOSS / LIMITS
+  1.8.0 <=09-13  limits events 0; stop-loss/stop-win stops 2
+         2026-09-09T18-38-52 "Down 2010.0bb, at the 100bb stop-loss." limit=100 hands=4 chipsPerBB=0.02 blinds=0.01/0.02
+         2026-09-10T12-52-49 "Down 102.0bb, at the 100bb stop-loss." limit=100 hands=94 chipsPerBB=0.02 blinds=0.01/0.02
+  1.8.0 >=09-14  limits events 3; stop-loss/stop-win stops 0
+         2026-09-14T23-31-36 t=13s stopLoss=0 stopWin=5 maxHands=0 | session then: hands=67, stop="Stopped by you." at t=5162s net=-1.5
+         2026-09-14T23-31-36 t=18s stopLoss=0 stopWin=50 maxHands=0 | session then: hands=67, stop="Stopped by you." at t=5162s net=-1.5
+         2026-09-14T23-31-36 t=62s stopLoss=0 stopWin=0 maxHands=0 | session then: hands=67, stop="Stopped by you." at t=5162s net=-1.5
+  2.5.0          limits events 0; stop-loss/stop-win stops 0
+  ?              limits events 0; stop-loss/stop-win stops 0

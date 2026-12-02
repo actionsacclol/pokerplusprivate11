@@ -1,0 +1,12 @@
+1.8.0 <=09-13  history hands 3150; hands with a POST > 1bb: 261 (8.3%), 303 such posts | hero preflop RAISE clicks 525: seen as a raise 511 (97.3%), recorded as a POST 0 (hand-start fired after the click: 0), not seen 14
+1.8.0 >=09-14  history hands 2404; hands with a POST > 1bb: 174 (7.2%), 186 such posts | hero preflop RAISE clicks 343: seen as a raise 339 (98.8%), recorded as a POST 0 (hand-start fired after the click: 0), not seen 4
+2.5.0          history hands 2138; hands with a POST > 1bb: 183 (8.6%), 195 such posts | hero preflop RAISE clicks 326: seen as a raise 320 (98.2%), recorded as a POST 3 (hand-start fired after the click: 3), not seen 3
+?              history hands 0; hands with a POST > 1bb: 0 (0.0%), 0 such posts | hero preflop RAISE clicks 31: seen as a raise 0 (0.0%), recorded as a POST 0 (hand-start fired after the click: 0), not seen 31
+2.7.0          history hands 23; hands with a POST > 1bb: 4 (17.4%), 4 such posts | hero preflop RAISE clicks 5: seen as a raise 2 (40.0%), recorded as a POST 3 (hand-start fired after the click: 3), not seen 0
+2.7.1          history hands 0; hands with a POST > 1bb: 0 (0.0%), 0 such posts | hero preflop RAISE clicks 0: seen as a raise 0 (0.0%), recorded as a POST 0 (hand-start fired after the click: 0), not seen 0
+1.8.0 | first to act preflop (pot = blinds)          hero RAISE clicks  377, recorded as POST 0 (0.0%), hand-start after the click 0
+1.8.0 | others acted first                           hero RAISE clicks  491, recorded as POST 0 (0.0%), hand-start after the click 0
+2.5.0 | first to act preflop (pot = blinds)          hero RAISE clicks  167, recorded as POST 3 (1.8%), hand-start after the click 3
+2.5.0 | others acted first                           hero RAISE clicks  159, recorded as POST 0 (0.0%), hand-start after the click 0
+2.7.0 | first to act preflop (pot = blinds)          hero RAISE clicks    3, recorded as POST 2 (66.7%), hand-start after the click 2
+2.7.0 | others acted first                           hero RAISE clicks    2, recorded as POST 1 (50.0%), hand-start after the click 1

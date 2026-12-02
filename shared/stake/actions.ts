@@ -108,6 +108,20 @@ export interface ActionPlan {
    * (the bar's carries a price, the preset does not), so the caller decides.
    */
   allInIsOneClick?: boolean;
+  /**
+   * Screen-read sites only: Raise opens a sizing panel (a slider and a confirm
+   * button) instead of raising, and nothing on the bar can size it. Press
+   * Raise, then the confirm the panel draws, at the client's own default size
+   * (its minimum). The caller decides that the minimum is close enough to the
+   * size it wanted; the click path only finds and presses the second button.
+   */
+  confirmStep?: boolean;
+  /**
+   * Refuse rather than move a typed amount onto the box's minimum or maximum.
+   * Off by default: rounding a raise up to the legal minimum is usually what
+   * a player would do, but a caller that asked for an exact size can say no.
+   */
+  failOnClamp?: boolean;
   /** Input realism. Absent or null clicks the way this file always did. */
   human?: ActionHumanize | null;
 }
@@ -142,6 +156,13 @@ export interface ActionOutcome {
    * disabled — and if it says none of those, the problem is upstream of here.
    */
   probe: string[];
+  /**
+   * A typed amount the box's limits moved, in table currency: planned on a
+   * dry run, applied on a real one. Absent when nothing was adjusted.
+   */
+  adjustment?: { reason: 'min' | 'max'; requested: number; applied: number };
+  /** What the amount box held after typing, read back off the box. */
+  typedValue?: string | null;
 }
 
 /** The label patterns, injected so `labels.ts` stays the only definition. */
@@ -702,6 +723,40 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
       steps[i] = { el: null, label: String(plan.amount), type: 'amount' };
     }
 
+    // The limits applied now, so a dry run reports the same adjustment a real
+    // run would make, and a caller that asked for no clamping is refused
+    // before anything is pressed.
+    let adjustment: { reason: 'min' | 'max'; requested: number; applied: number } | undefined;
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].type !== 'amount') continue;
+      const wanted = parseFloat(steps[i].label);
+      if (!isFinite(wanted) || wanted <= 0) continue;
+      let v = wanted;
+      let reason: 'min' | 'max' | null = null;
+      if (amountMin !== null && v < amountMin) {
+        if (amountMin > wanted * 2.5) {
+          return fail(
+            `The table's minimum ${plan.action === 'BET' ? 'bet' : 'raise'} is ${amountMin}, but ${wanted} was chosen — ` +
+              'too far apart to be a rounding difference, so nothing was typed.',
+          );
+        }
+        v = amountMin;
+        reason = 'min';
+      }
+      if (amountMax !== null && v > amountMax) {
+        v = amountMax;
+        reason = 'max';
+      }
+      if (reason) {
+        if (plan.failOnClamp) {
+          return fail(
+            `${wanted} is outside the box's limits (${amountMin ?? '?'} to ${amountMax ?? '?'}); the closest legal amount is ${v}. Nothing was clicked.`,
+          );
+        }
+        adjustment = { reason: reason, requested: wanted, applied: v };
+      }
+    }
+
     const planLabels: string[] = [];
     for (let i = 0; i < steps.length; i++) planLabels.push(steps[i].label);
 
@@ -743,6 +798,7 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         presets: presets,
         scanned: scanned,
         probe: probe,
+        adjustment: adjustment,
       };
     }
 
@@ -752,6 +808,7 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
     // running it. The chain is built up front rather than looped over with
     // await, for the stringification reason above.
     const clicked: string[] = [];
+    let typedValue: string | null | undefined;
     let chain: Promise<void> = Promise.resolve();
 
     // Rest on a button it is not going to press, before pressing the one it is.
@@ -835,6 +892,7 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
             const typed = text;
             return typeInto(amountInput, typed).then(() => {
               clicked.push(`type ${typed}${note}`);
+              typedValue = amountInput ? String(amountInput.value) : null;
             });
           }
           return pressButton(s.el as Element).then(() => {
@@ -853,6 +911,8 @@ function actFn(plan: ActionPlan, pat: ActionPatterns): unknown {
         presets: presets,
         scanned: scanned,
         probe: probe,
+        adjustment: adjustment,
+        typedValue: typedValue,
       }))
       .catch((err: unknown) => ({
         // A throw partway through leaves whatever was already clicked reported,

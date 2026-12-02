@@ -362,6 +362,11 @@ function newHandStarted(table: DomTable): boolean {
  * other players happens while hero is waiting.
  */
 export function observe(table: DomTable): void {
+  // Screen-read sites stay out of the book. It is keyed by name, an unnamed
+  // seat there is "Seat 3" — a different stranger every orbit — and the book
+  // is also the pool the simulator and the fleet rounds are fitted on, which
+  // are Stake measurements and must stay that way.
+  if (table.tableId?.startsWith('vision:')) return;
   if (!table.seats.length || table.turn === 'no-hand') {
     // The hand is over. Commit whatever was seen and wait for the next one.
     lastBoardLength = 0;

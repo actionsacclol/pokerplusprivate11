@@ -1,0 +1,10 @@
+1.8.0: hands 5397, net -361.4bb (-6.7 bb/100). Impossible wins: (A) after a fold 5 hands +200.5bb; (B) above the pot 0 hands +0.0bb; stack landed on a round buy-in in 5/5. Removing them: net -561.9bb = -10.4 bb/100 (shift -3.7). Explicit rebuy events 9 (459.3bb, already outside results).
+    2026-09-10T12-52-49 n=8 [A fold] booked +73 (committed 0.5, max pot seen 7) stack after 100 dec=[p:FOLD]
+    2026-09-10T17-26-15 n=24 [A fold] booked +35.5 (committed 0, max pot seen 30.5) stack after 100 dec=[p:FOLD]
+    2026-09-11T19-32-14 n=20 [A fold] booked +21.5 (committed 0, max pot seen 135) stack after 100 dec=[p:FOLD]
+    2026-09-12T02-07-35 n=20 [A fold] booked +6.5 (committed 1, max pot seen 26) stack after 100 dec=[p:FOLD]
+    2026-09-14T23-31-36 n=60 [A fold] booked +61.5 (committed 1, max pot seen 310.5) stack after 100 dec=[p:FOLD]
+2.5.0: hands 2094, net -499.8bb (-23.9 bb/100). Impossible wins: (A) after a fold 2 hands +86.0bb; (B) above the pot 1 hands +41.5bb; stack landed on a round buy-in in 2/3. Removing them: net -627.3bb = -30.0 bb/100 (shift -6.1). Explicit rebuy events 4 (138.0bb, already outside results).
+    2026-09-16T03-25-15 n=16 [A fold] booked +12.5 (committed 0, max pot seen 6.5) stack after 100 dec=[p:FOLD]
+    2026-09-17T14-17-46 n=289 [B > pot] booked +41.5 (committed 1, max pot seen 3) stack after 99 dec=[p:CHECK f:CHECK t:CHECK r:CHECK]
+    2026-09-17T21-05-47 n=13 [A fold] booked +71 (committed 2.5, max pot seen 7) stack after 97.5 dec=[p:RAISE f:CHECK t:FOLD]

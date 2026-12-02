@@ -24,10 +24,26 @@ export interface HeroConfig {
   /** Equity samples per decision. The app runs 15,000; 3,000 is within a point and five times faster. */
   simIterations?: number;
   /**
-   * The rake the hero prices against. Should match the rake the table charges;
-   * `simulate` keeps the two in step.
+   * The rake the hero PRICES against — not the rake the table charges, which
+   * is `SimConfig.rake` and is always taken. Left unset the hero prices no
+   * rake at all, because that is what the app plays (`autopilot.ts` leaves
+   * `Spot.rake` off on purpose). Set `rakeAware` to price the table's own
+   * rule, or pass a rule here to price a specific one.
    */
   rake?: RakeRule;
+  /**
+   * Price the rake the table charges. Off by default: the shipped bot is
+   * rake-blind, and until 2026-12-01 this simulator's default hero was not —
+   * a gap that measured −7.4 ±5.1 bb/100 on paired deals, which every earlier
+   * simulator figure carries.
+   */
+  rakeAware?: boolean;
+  /**
+   * Give this hero the table's measured reads (see `reads`). Off by default,
+   * matching the app's `useOpponentReads: false`. The `exploit` knob does
+   * nothing without it.
+   */
+  useReads?: boolean;
   /** Let the open range see the measured field behind it (default on). False = the pre-2.6.0 engine. */
   behindRead?: boolean;
   /**

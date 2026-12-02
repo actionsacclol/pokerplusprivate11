@@ -1,0 +1,16 @@
+base	{"id":"aggressive","reads":false}
+rakeaware	{"id":"aggressive","reads":false,"rake":"aware"}
+clidefault	{"id":"aggressive","rake":"aware"}
+readson	{"id":"aggressive"}
+vt50	{"id":"aggressive","reads":false,"tuning":{"villainTightness":0.5}}
+vt60	{"id":"aggressive","reads":false,"tuning":{"villainTightness":0.6}}
+vt70	{"id":"aggressive","reads":false,"tuning":{"villainTightness":0.7}}
+vt90	{"id":"aggressive","reads":false,"tuning":{"villainTightness":0.9}}
+os0	{"id":"aggressive","reads":false,"tuning":{"openShift":0}}
+osm2	{"id":"aggressive","reads":false,"tuning":{"openShift":-2}}
+bd1	{"id":"aggressive","reads":false,"tuning":{"blindDefence":1}}
+bd2	{"id":"aggressive","reads":false,"tuning":{"blindDefence":2}}
+rss1	{"id":"aggressive","reads":false,"tuning":{"raiseSizeSense":1}}
+iso35	{"id":"aggressive","reads":false,"tuning":{"isoBase":3.5}}
+exploit1	{"id":"aggressive","tuning":{"exploit":1}}
+balanced	{"id":"balanced","reads":false}

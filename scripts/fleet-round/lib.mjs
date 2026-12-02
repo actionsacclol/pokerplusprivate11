@@ -5,13 +5,26 @@ import path from 'node:path';
 
 export const DIR = process.env.ROUND_DIR ?? 'C:/Users/Krypt/Desktop/1.7data';
 
+// Play-money sessions and sessions read off the screen (the Any Site reader,
+// session-start.reader === 'screen') are a different game on a different site
+// with the same strategyHash as a real Stake session. They are left out of
+// every round unless ROUND_INCLUDE=all asks for them; what was left out is
+// returned as `excluded` and counted on stderr, so it is never silent.
+const INCLUDE_ALL = process.env.ROUND_INCLUDE === 'all';
+
 export function loadAll(dir = DIR) {
   const sessions = new Map(); // id -> {id, user, source, events, start, runs}
   const dupes = [];
   const runs = new Map();
+  const excluded = new Map(); // id -> {id, user, why}
   const add = (id, user, source, events) => {
     events = [...events].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
     const start = events.find((e) => e.kind === 'session-start') ?? null;
+    const why = start?.playMoney === true ? 'play money' : start?.reader === 'screen' ? 'screen reader' : null;
+    if (why && !INCLUDE_ALL) {
+      excluded.set(id, { id, user, why });
+      return;
+    }
     const rec = { id, user, source, events, start };
     const prev = sessions.get(id);
     if (prev) {
@@ -33,7 +46,12 @@ export function loadAll(dir = DIR) {
       add(f, `folder:${start?.hero ?? '?'}`, `folder:${f}`, lines);
     }
   }
-  return { sessions, dupes, runs };
+  if (excluded.size) {
+    const by = {};
+    for (const e of excluded.values()) by[e.why] = (by[e.why] ?? 0) + 1;
+    console.error(`[fleet-round] left out ${excluded.size} session(s): ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ')} (ROUND_INCLUDE=all keeps them)`);
+  }
+  return { sessions, dupes, runs, excluded: [...excluded.values()] };
 }
 
 export const isActed = (e) => e.kind === 'decision' && e.mode !== 'assistant';

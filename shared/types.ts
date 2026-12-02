@@ -141,6 +141,18 @@ export interface DomSeat {
   dealtIn: boolean;
   /** On the clock right now. */
   active: boolean;
+  /**
+   * On the clock according to the client's own turn timer.
+   *
+   * `active` above has never been true on the Stake client (its selectors do
+   * not match), and the turn logic is built around that. This is the working
+   * signal, added beside it rather than in place of it: it feeds the clock
+   * the AI-access server reports and the think times the recorder writes,
+   * and does not decide whose turn the autopilot thinks it is.
+   */
+  onClock?: boolean;
+  /** Fraction of that seat's turn timer left (1 → 0); null when unread. */
+  clockFill?: number | null;
   dealer: boolean;
   hero: boolean;
   position: string | null;
@@ -286,6 +298,59 @@ export interface DomTable {
   betCandidates: BetCandidate[];
   /** Tables mounted in the page, and how many are on screen. Normally 1 and 1. */
   tables: { total: number; visible: number };
+  /**
+   * Hand-scoped identity and state, held by the reader for the length of a
+   * hand (shared/stake/handState.ts). Optional so other table sources need
+   * not fill them in; the DOM reader always does.
+   */
+  hand?: DomHandState;
+  /**
+   * The turn clock as the client draws it: who it is on, the fraction left,
+   * and — once the reader has watched the bar shrink for a moment — the time
+   * left and the length of the whole clock (shared/stake/clock.ts). Seconds
+   * are null until measured, never guessed. Only the DOM reader fills this.
+   */
+  clock?: {
+    seat: number | null;
+    fractionRemaining: number | null;
+    remainingMs: number | null;
+    deadlineAt: number | null;
+    totalMs: number | null;
+    observedSince: number | null;
+  };
+  /** Seconds on hero's time bank as the action bar prints it; null when it is not showing. */
+  timeBankSec?: number | null;
+}
+
+export interface DomHandState {
+  /** Krypt's own id for the hand: table, deal epoch and hand counter. Not the site's game id. */
+  handId: string | null;
+  handNumber: number;
+  /** Every read gets the next number, whoever asked for it. */
+  seq: number;
+  /** Changes whenever anything a decision depends on changes. */
+  stateHash: string;
+  /** Identifies one decision point: hand, street, price, pot and stacks. */
+  turnId: string | null;
+  /** When the reader first saw this turn as hero's (ms since epoch), or null. */
+  heroTurnSince: number | null;
+  view: 'table' | 'no_table';
+  phase: 'between_hands' | 'dealing' | 'betting' | 'showdown';
+  dealerSeat: number;
+  sbSeat: number;
+  bbSeat: number;
+  positionSource: 'markup' | 'chip' | 'blinds' | 'held' | null;
+  positionsFrozen: boolean;
+  heroIdentifiedBy: 'username' | 'held' | null;
+  /** Run one first; two entries at a run-it-twice showdown. */
+  boards: string[][];
+  runItTwice: boolean;
+  boardComplete: boolean;
+  holeCardsComplete: boolean;
+  /** The amount box's own limits, in bb, when it shows them. */
+  betLimits: { minBB: number | null; maxBB: number | null } | null;
+  /** Per seat index: what the seat is doing, and whether its name is a real one. */
+  seatStatus: Record<number, { status: string; nameReadable: boolean }>;
 }
 
 /**
@@ -350,8 +415,8 @@ export interface AutopilotSettings {
   /** Stop after this long. 0 disables. */
   maxMinutes: number;
   /**
-   * Let it stack off unattended. Off by default: an all-in has no undo, and
-   * postflop this client has no Max button, so the size cannot be clicked.
+   * Let it stack off unattended. On by default since 2.8.0 — see the note on
+   * `DEFAULT_AUTOPILOT` for why off strands a stack mid-hand.
    */
   allowAllIn: boolean;
   /**
@@ -432,6 +497,8 @@ export type AutopilotStopKind =
   | 'busted'
   /** Hero is no longer in the seat list — left, kicked, or moved. */
   | 'seat-lost'
+  /** Nobody else has been seated for a full stretch; there is no game to wait for. */
+  | 'table-empty'
   | 'error';
 
 export interface AutopilotStop {
@@ -519,7 +586,14 @@ export const DEFAULT_AUTOPILOT: AutopilotSettings = {
   stopWinBB: 200,
   maxHands: 200,
   maxMinutes: 120,
-  allowAllIn: false,
+  // On by default since 2.8.0. Off, the switch is checked one action at a time
+  // while getting stacked takes several: the engine commits most of a stack on
+  // one street and the limits layer then refuses the last step, leaving chips
+  // in the middle with no bot. Measured on the fleet's hands, 24 of 77 runs
+  // with it off ended on that halt with about 37bb of pot equity stranded
+  // each. The stop-loss is what bounds a session; this only decides whether a
+  // hand already entered gets finished. Existing installs keep what they chose.
+  allowAllIn: true,
   dealOption: 'mixed',
   humanize: { ...DEFAULT_HUMANIZE },
   mix: { ...DEFAULT_MIX },
@@ -847,6 +921,13 @@ export interface McpSettings {
   allowActions: boolean;
   /** May a connected AI create, edit, delete and activate strategy profiles. */
   allowStrategyEdits: boolean;
+  /**
+   * May a connected AI list open windows, point the screen reader at one and
+   * take pictures of it (the `vision_*` set-up tools). Off by default: with it
+   * on, the AI can look at ANY window on this computer, not only a poker
+   * table, because "which window is the table" is exactly what it is choosing.
+   */
+  allowScreenCapture: boolean;
 }
 
 export const DEFAULT_MCP: McpSettings = {
@@ -855,6 +936,7 @@ export const DEFAULT_MCP: McpSettings = {
   token: '',
   allowActions: false,
   allowStrategyEdits: true,
+  allowScreenCapture: false,
 };
 
 /** What the AI Access page shows about the server. */
@@ -876,6 +958,7 @@ export interface McpStatus {
   error: string | null;
   allowActions: boolean;
   allowStrategyEdits: boolean;
+  allowScreenCapture: boolean;
 }
 
 /**
@@ -1139,6 +1222,14 @@ export interface AppSettings {
    * table and gets its own switch.
    */
   autoOpenCards: boolean;
+  /**
+   * Keep a few pictures of the table window when the Any Site reader is set up
+   * or stops being able to read it. They stay in the data folder — nothing is
+   * uploaded — and go into a problem report only when the user makes one. On by
+   * default because a report without a picture of the table usually cannot be
+   * acted on; a switch because a picture shows the user's cards and stack.
+   */
+  diagnosticScreenshots: boolean;
   /** Only publish advice when the action bar says it is actually hero's turn. */
   adviseOnlyOnTurn: boolean;
 
@@ -1239,6 +1330,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   thoughtHud: { ...DEFAULT_THOUGHT_HUD },
 
   autoOpenCards: true,
+  diagnosticScreenshots: true,
   adviseOnlyOnTurn: true,
 
   tableUsername: '',

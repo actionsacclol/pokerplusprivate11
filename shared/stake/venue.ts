@@ -34,7 +34,9 @@ export interface Venue {
   site: Site;
   currency: Currency;
   /** How the currency was decided, so a wrong call can be traced rather than guessed at. */
-  currencyVia: 'frame-path' | 'site' | null;
+  currencyVia: 'frame-path' | 'page-wallet' | 'site' | null;
+  /** What the host page's own currency switch said, verbatim, when it was read. */
+  walletMarker?: string | null;
   /**
    * The table is not playing for anything redeemable, as far as can be told.
    * True for Gold Coins. Null when the currency is unknown — "we do not know"
@@ -72,7 +74,11 @@ export function siteOf(pageUrl: string | null): Site {
  *
  * On stake.com there is a single real-money balance, so the site settles it.
  */
-export function currencyOf(pageUrl: string | null, frameUrl: string | null): Pick<Venue, 'currency' | 'currencyVia'> {
+export function currencyOf(
+  pageUrl: string | null,
+  frameUrl: string | null,
+  walletMarker: string | null = null,
+): Pick<Venue, 'currency' | 'currencyVia'> {
   const path = frameUrl ?? '';
   // Anchored on the path segment, not a substring anywhere in the URL, so a
   // query parameter that happens to contain "gc" cannot decide it.
@@ -81,16 +87,44 @@ export function currencyOf(pageUrl: string | null, frameUrl: string | null): Pic
     return { currency: which === 'sc' ? 'sc' : 'gc', currencyVia: 'frame-path' };
   }
   if (siteOf(pageUrl) === 'stake.com') return { currency: 'real', currencyVia: 'site' };
+  // The Gold Coin room is served with NO path segment at all — seen live on
+  // 2026-12-01: Stake Cash at `sk-play.poker-server.com/stakepokersc/d/`, Gold
+  // Coins at `sk-play.poker-server.com/d/` on the same host. So on stake.us the
+  // frame path can say "Stake Cash" and can never say "Gold Coins", and a
+  // 100/200 Gold Coin session was recorded with the currency unknown. The host
+  // page's own currency switch is what says it.
+  if (siteOf(pageUrl) === 'stake.us') {
+    const fromPage = currencyFromWallet(walletMarker);
+    if (fromPage) return { currency: fromPage, currencyVia: 'page-wallet' };
+  }
   return { currency: null, currencyVia: null };
 }
 
-export function venueOf(pageUrl: string | null, frameUrl: string | null): Venue {
+/**
+ * The currency named by the host page's currency switch.
+ *
+ * `marker` is the switch's test id and its label, joined — for example
+ * `in-game-currency-gold GC`. Both are read as words; when they name one
+ * currency that is the answer, and when they name both or neither it is
+ * unknown.
+ */
+export function currencyFromWallet(marker: string | null): 'sc' | 'gc' | null {
+  if (!marker) return null;
+  const words = marker.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  const gold = words.includes('gc') || words.includes('gold');
+  const cash = words.includes('sc') || words.includes('sweeps') || words.includes('sweepstakes') || words.includes('cash');
+  if (gold === cash) return null;
+  return gold ? 'gc' : 'sc';
+}
+
+export function venueOf(pageUrl: string | null, frameUrl: string | null, walletMarker: string | null = null): Venue {
   const site = siteOf(pageUrl);
-  const { currency, currencyVia } = currencyOf(pageUrl, frameUrl);
+  const { currency, currencyVia } = currencyOf(pageUrl, frameUrl, walletMarker);
   return {
     site,
     currency,
     currencyVia,
+    walletMarker,
     playMoney: currency === null ? null : currency === 'gc',
     pageUrl,
     frameUrl,

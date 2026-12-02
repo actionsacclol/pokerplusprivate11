@@ -1,0 +1,112 @@
+Simulating 20000 hands, 6-handed at 0.01/0.02, hero balanced, buy-in 100bb, villain stacks pool, seed 3
+
+  50/20000 hands
+  250/20000 hands
+  500/20000 hands
+  750/20000 hands
+  950/20000 hands
+  1200/20000 hands
+  1450/20000 hands
+  1650/20000 hands
+  1850/20000 hands
+  2100/20000 hands
+  2350/20000 hands
+  2550/20000 hands
+  2750/20000 hands
+  3000/20000 hands
+  3250/20000 hands
+  3500/20000 hands
+  3750/20000 hands
+  4000/20000 hands
+  4200/20000 hands
+  4400/20000 hands
+  4650/20000 hands
+  4850/20000 hands
+  5100/20000 hands
+  5350/20000 hands
+  5600/20000 hands
+  5850/20000 hands
+  6100/20000 hands
+  6350/20000 hands
+  6600/20000 hands
+  6900/20000 hands
+  7150/20000 hands
+  7400/20000 hands
+  7650/20000 hands
+  7950/20000 hands
+  8200/20000 hands
+  8450/20000 hands
+  8700/20000 hands
+  9000/20000 hands
+  9250/20000 hands
+  9500/20000 hands
+  9700/20000 hands
+  9950/20000 hands
+  10200/20000 hands
+  10400/20000 hands
+  10600/20000 hands
+  10850/20000 hands
+  11050/20000 hands
+  11250/20000 hands
+  11500/20000 hands
+  11750/20000 hands
+  12000/20000 hands
+  12200/20000 hands
+  12450/20000 hands
+  12650/20000 hands
+  12850/20000 hands
+  13050/20000 hands
+  13250/20000 hands
+  13450/20000 hands
+  13650/20000 hands
+  13800/20000 hands
+  13950/20000 hands
+  14150/20000 hands
+  14350/20000 hands
+  14550/20000 hands
+  14750/20000 hands
+  14950/20000 hands
+  15200/20000 hands
+  15350/20000 hands
+  15550/20000 hands
+  15750/20000 hands
+  15950/20000 hands
+  16150/20000 hands
+  16400/20000 hands
+  16600/20000 hands
+  16800/20000 hands
+  17050/20000 hands
+  17300/20000 hands
+  17550/20000 hands
+  17800/20000 hands
+  18000/20000 hands
+  18200/20000 hands
+  18400/20000 hands
+  18600/20000 hands
+  18800/20000 hands
+  19050/20000 hands
+  19250/20000 hands
+  19450/20000 hands
+  19650/20000 hands
+  19900/20000 hands
+  20000/20000 hands
+  pool: 454 measured players at 0.01/0.02; 31225 engine decisions in 198.1s (10ms/hand)
+
+  VPIP 25.5%  PFR 23.3%  showdown 7.2%  | postflop mix CHECK 48% BET 21% FOLD 19% CALL 8% ALL-IN 3% RAISE 1% (n=11173)
+  stack-offs 447 (2.2%) won 356 net 9031.5bb | non-stack-off -29.5 ±5.9 bb/100 | give-up 2243 hands -187.7 bb/100
+  villains: VPIP 33.4% PFR 11.5% | on hero's flops: mean 1.7 villains, 50.3% heads-up | folded to hero's HU bet: flop 37% (1051), turn 36% (640)
+
+non-stack-off hands by class:
+  PFR: postflop passive, folded                 1344  -5914.5   -440.1    22.5
+  pf: fold only / BB check                     13754  -3092.0    -22.5     0.6
+  PFR: postflop aggressed then folded            200  -2189.4  -1094.7   107.9
+  caller: postflop passive, folded               578  -1584.0   -274.0    20.4
+  pf: raised then folded                         337  -1317.5   -390.9    51.0
+  caller: postflop aggressed then folded          44   -336.1   -764.0   192.0
+  pf: called then folded                          21    -85.5   -407.1    20.6
+  caller: postflop passive, not folded           222    171.4     77.2    85.2
+  no acted decision                              381    190.5     50.0     0.0
+  caller: postflop aggressed, not folded         307    948.7    309.0    76.1
+  pf: raised, took it down                       904   1642.9    181.7    25.1
+  PFR: postflop passive, not folded              552   1771.9    321.0    96.8
+  PFR: postflop aggressed, not folded            909   4016.0    441.8    65.6

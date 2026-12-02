@@ -1,0 +1,25 @@
+sessions: 4   duplicates across sources: 0
+
+user | appVersion | strategyHash | bluff | reads               sess  hands    r1    netBB  bb/100 noEnd seatLost foldOnlyBad  heroes / stakes / styles / dates
+folder:flippedpro | 2.7.0 | ? | null | -                          1      0     0      0.0       -     0        0         0/0  flippedpro | undefined:0 | aggressive | 10-01..10-01
+folder:flippedpro | 2.7.0 | d0e2287f2632fb76 | null | reads       1     22    22     15.2    69.1     0        0        0/17  flippedpro | 0.05/0.1:22 | aggressive | 10-01..10-01
+folder:flippedpro | 2.7.1 | ? | null | -                          2      0     0      0.0       -     1        0         0/0  flippedpro | undefined:0 | aggressive | 10-01..11-28
+
+1.7.0 hand event keys: n,resultBB,stackBB,netBB,heroWasAggressor,heroCommittedBB,at,t,kind,seq
+1.7.0 decision keys: street,hero,board,position,seats,villains,potBB,toCallBB,stackBB,effectiveBB,spr,villainWasAggressor,villainCalledPreflop,facingPreflopRaise,readConfidence,committedBB,startEffBB,preflopRaises,streetRaises,villainActed,action,sizeBB,equity,requiredEquity,ev,handId,alternatives,model,betToPot,barrels,confidence,handLabel,villainRange,villainRangePct,chartWeight,heroWasAggressor,facingThreeBet,villainPosition,villainAggression,reasons,solveMs,opponents,at,t,kind,seq
+1.7.0 session event kinds: {
+  'session-start': 1,
+  'hand-start': 23,
+  act: 389,
+  decision: 34,
+  action: 34,
+  cards: 12,
+  'hand-end': 23,
+  'observation:showdown': 6,
+  hand: 22,
+  skip: 4,
+  stop: 1,
+  'session-end': 1
+}
+
+runs in exports: 0

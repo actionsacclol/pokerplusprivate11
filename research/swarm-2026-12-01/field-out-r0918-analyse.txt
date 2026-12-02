@@ -1,0 +1,86 @@
+hands 7629, sessions 90, builds 1.8.0, 2.5.0, ?
+
+== WINRATE by build (session-start appVersion), resultBB per hand ==
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+build 1.8.0                                             5397   66   -361.4    -6.7  ±  21.1  ±  24.6   9.23  0.73  unresolved
+build 2.5.0                                             2094   19   -499.8   -23.9  ±  22.8  ±  31.2   7.28  0.53  RESOLVED
+build ?                                                  138    5     18.5    13.4  ± 187.7  ± 174.0  10.43  1.16  unresolved
+ALL                                                     7629   90   -842.6   -11.0  ±  16.4  ±  19.7   8.76  0.69  unresolved
+  1.8.0 user Alnsolis                                   5397   66   -361.4    -6.7  ±  21.1  ±  24.6   9.23  0.73  unresolved
+  2.5.0 user iyainaja44                                  250    4   -162.0   -64.8  ±  52.0  ± 119.6   9.65  0.19  RESOLVED
+  2.5.0 user Alnsolis                                   1844   15   -337.8   -18.3  ±  24.6  ±  31.5   6.90  0.61  unresolved
+  ? user Alnsolis                                        138    5     18.5    13.4  ± 187.7  ± 174.0  10.43  1.16  unresolved
+
+== by build x stake x currency x playMoney ==
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+1.8.0 | 0.01/0.02 | ? | ? | play=null                   2931   49    -37.5    -1.3  ±  34.3  ±  39.3  10.85  0.76  unresolved
+1.8.0 | 0.01/0.02 | stake.com | real | play=false       2355   15   -249.0   -10.6  ±  23.6  ±  26.7   6.60  0.79  unresolved
+1.8.0 | 0.1/0.2 | ? | ? | play=null                      109    1    -74.4   -68.2  ±   n/a  ± 201.2  10.72Infinity  unresolved
+1.8.0 | ? | ? | ? | play=null                              2    1     -0.5   -25.0  ±   n/a  ±  49.0   0.35Infinity  unresolved
+2.5.0 | 0.01/0.02 | stake.com | real | play=false       1972   18   -424.0   -21.5  ±  23.4  ±  32.4   7.34  0.52  unresolved
+2.5.0 | 0.05/0.1 | stake.com | real | play=false         122    1    -75.8   -62.1  ±   n/a  ± 109.2   6.15Infinity  unresolved
+? | 0.01/0.02 | ? | ? | play=null                        135    4     19.0    14.1  ± 198.6  ± 177.9  10.54  1.25  unresolved
+? | ? | ? | ? | play=null                                  3    1     -0.5   -16.7  ±   n/a  ±  32.7   0.29Infinity  unresolved
+
+== by strategyHash (>= 150 hands only; the rest are listed in the inventory) ==
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+1.8.0 1a59b7b3 balanced                                  161    3     62.5    38.8  ± 230.6  ± 181.3  11.74  1.62  unresolved
+1.8.0 3eeee7b7 balanced                                  257    2   -183.0   -71.2  ±  26.0  ± 105.0   8.59  0.06  RESOLVED
+1.8.0 4d098796 balanced                                  237    2   -156.0   -65.8  ±  60.3  ± 127.0   9.98  0.23  RESOLVED
+1.8.0 61431124 balanced                                  287    2    -23.5    -8.2  ±   6.8  ±  87.7   7.58  0.01  RESOLVED
+1.8.0 65a19b64 balanced                                  671    6    110.0    16.4  ±  67.1  ± 100.0  13.22  0.45  unresolved
+1.8.0 665bcc51 balanced                                  277    2    -72.5   -26.2  ±  18.1  ±  73.6   6.25  0.06  RESOLVED
+1.8.0 a4877289 balanced                                 1124   24    299.1    26.6  ±  67.0  ±  64.1  10.96  1.10  unresolved
+1.8.0 bcdafed8 balanced                                  480    3    -49.0   -10.2  ± 105.2  ±  55.3   6.19  3.61  unresolved
+1.8.0 e5715b5e balanced                                  930    3    -45.0    -4.8  ±  30.6  ±  43.2   6.71  0.50  unresolved
+2.5.0 110010f4 balanced                                  171    1    142.0    83.0  ±   n/a  ± 209.2  13.96Infinity  unresolved
+2.5.0 28d9991d balanced                                  834    3   -201.5   -24.2  ±   9.1  ±  38.8   5.71  0.06  RESOLVED
+2.5.0 3db7397a balanced                                  286    1     20.0     7.0  ±   n/a  ±  53.9   4.65Infinity  unresolved
+2.5.0 431768fd balanced                                  210    3    -90.0   -42.9  ±  20.1  ± 115.9   8.57  0.03  RESOLVED
+2.5.0 ad031778 balanced                                  193    3   -174.5   -90.4  ±  85.6  ±  75.2   5.33  1.29  RESOLVED
+distinct strategyHashes: 35
+
+== THREE BUCKETS: (a) per-hand rate inside the bucket, (b) contribution to the build's bb/100 ==
+-- 1.8.0
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+  postflop (rate inside bucket)                         1037   62    347.9    33.5  ±  98.6  ± 113.0  18.56  0.76  unresolved
+  postflop (contribution per 100 dealt)                 5397   66    347.9     6.4  ±  19.0  ±  21.7   8.13  0.77  unresolved
+  pf-chips-in (rate inside bucket)                       336   55   -173.8   -51.7  ± 192.6  ± 174.5  16.32  1.22  unresolved
+  pf-chips-in (contribution per 100 dealt)              5397   66   -173.8    -3.2  ±  11.9  ±  10.9   4.07  1.20  unresolved
+  pf-folded (rate inside bucket)                        4024   66   -535.5   -13.3  ±   6.0  ±   5.7   1.84  1.09  RESOLVED
+  pf-folded (contribution per 100 dealt)                5397   66   -535.5    -9.9  ±   4.4  ±   4.3   1.59  1.07  RESOLVED
+-- 2.5.0
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+  postflop (rate inside bucket)                          391   19    125.2    32.0  ± 138.4  ± 144.9  14.62  0.91  unresolved
+  postflop (contribution per 100 dealt)                 2094   19    125.2     6.0  ±  25.9  ±  27.0   6.31  0.92  unresolved
+  pf-chips-in (rate inside bucket)                       154   16   -368.0  -239.0  ± 172.7  ± 207.4  13.13  0.69  RESOLVED
+  pf-chips-in (contribution per 100 dealt)              2094   19   -368.0   -17.6  ±  11.6  ±  15.4   3.60  0.56  RESOLVED
+  pf-folded (rate inside bucket)                        1549   19   -257.0   -16.6  ±   2.1  ±   2.3   0.46  0.80  RESOLVED
+  pf-folded (contribution per 100 dealt)                2094   19   -257.0   -12.3  ±   1.6  ±   1.7   0.40  0.85  RESOLVED
+-- ?
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+  postflop (rate inside bucket)                           28    4    -42.5  -151.8  ± 488.2  ± 627.2  16.93  0.61  unresolved
+  postflop (contribution per 100 dealt)                  138    5    -42.5   -30.8  ±  96.4  ± 125.8   7.54  0.59  unresolved
+  pf-chips-in (rate inside bucket)                        22    2     23.5   106.8  ± 123.9  ± 107.8   2.58  1.32  unresolved
+  pf-chips-in (contribution per 100 dealt)               138    5     23.5    17.0  ±  15.6  ±  18.1   1.08  0.75  RESOLVED
+  pf-folded (rate inside bucket)                          88    5     37.5    42.6  ± 186.8  ± 186.2   8.91  1.01  unresolved
+  pf-folded (contribution per 100 dealt)                 138    5     37.5    27.2  ± 119.9  ± 118.6   7.11  1.02  unresolved
+-- POOL
+cohort                                                 hands sess    netBB  bb/100  clustCI  naiveCI   sd/h  deff
+  postflop (rate inside bucket)                         1456   85    430.6    29.6  ±  79.9  ±  90.1  17.55  0.79  unresolved
+  postflop (contribution per 100 dealt)                 7629   90    430.6     5.6  ±  15.3  ±  17.2   7.66  0.79  unresolved
+  pf-chips-in (rate inside bucket)                       512   73   -518.3  -101.2  ± 135.2  ± 130.6  15.08  1.07  unresolved
+  pf-chips-in (contribution per 100 dealt)              7629   90   -518.3    -6.8  ±   8.9  ±   8.8   3.91  1.03  unresolved
+  pf-folded (rate inside bucket)                        5661   90   -755.0   -13.3  ±   5.0  ±   5.0   1.92  1.01  RESOLVED
+  pf-folded (contribution per 100 dealt)                7629   90   -755.0    -9.9  ±   3.7  ±   3.7   1.66  1.01  RESOLVED
+
+== FOLD TO 3-BET (hero opened, a later preflop decision arrived) ==
+1.8.0  hands  5397  opens  788 (14.6%)  re-raised  145 (18.4% of opens)  folded  120 = 82.8%  Wilson95 [75.8, 88.0]   net on re-raised opens -4.0bb, on all opens 885.0bb
+2.5.0  hands  2094  opens  304 (14.5%)  re-raised   60 (19.7% of opens)  folded   50 = 83.3%  Wilson95 [72.0, 90.7]   net on re-raised opens -169.0bb, on all opens 120.2bb
+?      hands   138  opens   28 (20.3%)  re-raised    3 (10.7% of opens)  folded    3 = 100.0%  Wilson95 [43.8, 100.0]   net on re-raised opens -9.0bb, on all opens -49.5bb
+POOL   hands  7629  opens 1120 (14.7%)  re-raised  208 (18.6% of opens)  folded  173 = 83.2%  Wilson95 [77.5, 87.6]   net on re-raised opens -182.0bb, on all opens 955.7bb
+
+== HANDS NEEDED (from this data) ==
+1.8.0  sd 9.23 bb/hand, design effect 0.73 (mean session 81.8 hands): ±25 → 5239 hands naive, 3848 clustered;  ±10 → 32745 naive, 24050 clustered;  ±5 → 130981 naive, 96202 clustered
+2.5.0  sd 7.28 bb/hand, design effect 0.53 (mean session 110.2 hands): ±25 → 3257 hands naive, 1741 clustered;  ±10 → 20357 naive, 10881 clustered;  ±5 → 81427 naive, 43524 clustered
+POOL   sd 8.76 bb/hand, design effect 0.69 (mean session 84.8 hands): ±25 → 4720 hands naive, 3278 clustered;  ±10 → 29502 naive, 20489 clustered;  ±5 → 118009 naive, 81958 clustered

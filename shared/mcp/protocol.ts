@@ -45,11 +45,23 @@ export interface JsonSchema {
   default?: unknown;
 }
 
+/** MCP tool annotations: hints a client may use to decide what needs confirming. */
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpTool {
   name: string;
   /** What the tool does and when to use it — this is what the AI reads. */
   description: string;
   inputSchema: JsonSchema;
+  /** The shape of structuredContent on success, when the tool publishes one. */
+  outputSchema?: JsonSchema;
+  annotations?: ToolAnnotations;
   /** Throw to fail the call; the message reaches the AI as an error result. */
   handler: (args: Record<string, unknown>, ctx: CallContext) => Promise<unknown> | unknown;
 }
@@ -153,7 +165,15 @@ export class McpDispatcher {
           result = {};
           break;
         case 'tools/list':
-          result = { tools: [...this.tools.values()].map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) };
+          result = {
+            tools: [...this.tools.values()].map((t) => ({
+              name: t.name,
+              description: t.description,
+              inputSchema: t.inputSchema,
+              ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+              ...(t.annotations ? { annotations: t.annotations } : {}),
+            })),
+          };
           break;
         case 'tools/call':
           result = await this.callTool(params);
@@ -212,7 +232,7 @@ export class McpDispatcher {
     const problem = validateArgs(tool.inputSchema, args);
     if (problem) {
       this.opts.onCall?.(name, false, this.client);
-      return toolError(`Invalid arguments for ${name}: ${problem}`);
+      return toolError(new ToolError('INVALID_ARGUMENTS', `Invalid arguments for ${name}: ${problem}`));
     }
     try {
       const out = await tool.handler(args, { client: this.client });
@@ -220,7 +240,7 @@ export class McpDispatcher {
       return toolResult(out);
     } catch (err) {
       this.opts.onCall?.(name, false, this.client);
-      return toolError((err as Error)?.message ?? String(err));
+      return toolError(err);
     }
   }
 
@@ -252,7 +272,20 @@ function errorResponse(id: JsonRpcId, code: number, message: string, data?: unkn
  * models that read text, and the same object as structured content for
  * clients that can use it. A plain string goes through as is.
  */
+/**
+ * A tool that needs to show the AI a picture returns this instead of JSON: the
+ * content blocks go out as they are (MCP `image` blocks are base64 + MIME).
+ */
+export interface ToolContent {
+  __content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>;
+}
+
+function isToolContent(out: unknown): out is ToolContent {
+  return !!out && typeof out === 'object' && Array.isArray((out as ToolContent).__content);
+}
+
 function toolResult(out: unknown): unknown {
+  if (isToolContent(out)) return { content: out.__content, isError: false };
   if (typeof out === 'string') return { content: [{ type: 'text', text: out }], isError: false };
   const text = JSON.stringify(out ?? null, null, 2);
   return {
@@ -262,8 +295,69 @@ function toolResult(out: unknown): unknown {
   };
 }
 
-function toolError(message: string): unknown {
-  return { content: [{ type: 'text', text: message }], isError: true };
+/**
+ * A tool failure a program can branch on. `code` is stable across releases;
+ * the message is for people and may change. `retryable` says whether the
+ * same call can succeed later without anything else changing (a table that
+ * reloaded, a turn not yet arrived) as opposed to needing a different call or
+ * the user (a permission, a stale turn).
+ */
+export type ToolErrorCode =
+  | 'NOT_CONNECTED'
+  | 'NOT_HERO_TURN'
+  | 'STALE_TURN'
+  | 'READ_BLOCKED'
+  | 'NOT_ALLOWED'
+  | 'NOT_LICENSED'
+  | 'AUTOPILOT_RUNNING'
+  | 'LEASE_HELD'
+  | 'BAD_SIZE'
+  | 'NO_CONTROL'
+  | 'ALL_IN_BLOCKED'
+  | 'TOO_LATE'
+  | 'CLICK_FAILED'
+  | 'BUSY'
+  | 'NOT_FOUND'
+  | 'INVALID_ARGUMENTS'
+  | 'UNSUPPORTED'
+  | 'INTERNAL';
+
+const RETRYABLE: ReadonlySet<ToolErrorCode> = new Set(['NOT_CONNECTED', 'NOT_HERO_TURN', 'READ_BLOCKED', 'BUSY', 'CLICK_FAILED']);
+
+export class ToolError extends Error {
+  constructor(
+    readonly code: ToolErrorCode,
+    message: string,
+    readonly data?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+/** A code for an error thrown as plain text, from what it says. */
+export function classifyError(message: string): ToolErrorCode {
+  if (/not connected|lost the poker table|no tab matching|table frame/i.test(message)) return 'NOT_CONNECTED';
+  if (/not the hero's turn|not your turn/i.test(message)) return 'NOT_HERO_TURN';
+  if (/read is not usable/i.test(message)) return 'READ_BLOCKED';
+  if (/may not act|may not edit|allow actions|allow strategy edits/i.test(message)) return 'NOT_ALLOWED';
+  if (/licen[cs]e/i.test(message)) return 'NOT_LICENSED';
+  if (/autopilot is running|while the autopilot/i.test(message)) return 'AUTOPILOT_RUNNING';
+  if (/too late/i.test(message)) return 'TOO_LATE';
+  if (/allow all-ins/i.test(message)) return 'ALL_IN_BLOCKED';
+  if (/no sizing control|no amount box/i.test(message)) return 'NO_CONTROL';
+  if (/need a positive sizeBB|minimum (bet|raise)|outside the box's limits/i.test(message)) return 'BAD_SIZE';
+  if (/could not find an enabled|clicked so far/i.test(message)) return 'CLICK_FAILED';
+  if (/already running|already analysing/i.test(message)) return 'BUSY';
+  if (/^no (profile|session|screen-reader)|unknown tool|no capture/i.test(message)) return 'NOT_FOUND';
+  return 'INTERNAL';
+}
+
+function toolError(err: unknown): unknown {
+  const message = (err as Error)?.message ?? String(err);
+  const code = err instanceof ToolError ? err.code : classifyError(message);
+  const data = err instanceof ToolError ? err.data : undefined;
+  const error = { code, message, retryable: RETRYABLE.has(code), ...(data ? { data } : {}) };
+  return { content: [{ type: 'text', text: `[${code}] ${message}` }], structuredContent: { error }, isError: true };
 }
 
 /**

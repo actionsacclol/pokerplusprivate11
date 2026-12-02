@@ -36,7 +36,7 @@ import {
   type SerialisedDecision,
   type StrategyProfile,
 } from '@shared/types';
-import { McpDispatcher, type McpResource, type McpTool } from '@shared/mcp/protocol';
+import { McpDispatcher, ToolError, type JsonSchema, type McpResource, type McpTool, type ToolAnnotations } from '@shared/mcp/protocol';
 import { BRIDGE_SOURCE, SERVER_INSTRUCTIONS, findingsGuide, strategyGuide, toolsGuide } from '@shared/mcp/guide';
 import { actionView, bbText, stripChips } from '@shared/mcp/units';
 import { Deadline, effectiveStack, heroCardsKnown, isRoutine, needsOpen, packetView, shouldSitBack, spotKey, type Spot as LiveSpot } from '@shared/mcp/live';
@@ -59,7 +59,9 @@ import {
   type Position,
 } from '@shared/poker/charts';
 import { rangeGrid, rangePercent, type Range } from '@shared/poker/ranges';
-import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
+import { DEFAULT_PRESET_DRIFT, describeSizing, presetTargetBB, presetsFromLabels } from '@shared/poker/sizing';
+import { stableHash } from '@shared/stake/handState';
+import { HandHistoryBuilder, type HHEvent } from '@shared/handHistory';
 import { ALL_IN_RE } from '@shared/stake/labels';
 import { commitsStack } from '@shared/stake/allin';
 import type { ActionPlan } from '@shared/stake/actions';
@@ -73,6 +75,9 @@ import * as opponents from './opponents';
 import * as recorder from './recorder';
 import * as runHistory from './runHistory';
 import * as stakeTable from './stakeTable';
+import * as vision from './vision';
+import { regionsOf, toScreen } from '@shared/vision/profile';
+import type { ToolContent } from '@shared/mcp/protocol';
 import * as store from './settings-store';
 
 let getSettings: () => AppSettings = () => store.load();
@@ -158,6 +163,7 @@ export function status(): McpStatus {
     error: lastError,
     allowActions: s.mcp.allowActions,
     allowStrategyEdits: s.mcp.allowStrategyEdits,
+    allowScreenCapture: s.mcp.allowScreenCapture,
   };
 }
 
@@ -310,48 +316,190 @@ function json(res: http.ServerResponse, code: number, body: unknown): void {
 //
 // Big blinds and nothing else: see shared/mcp/units.ts.
 
-function tableView(t: DomTable): Record<string, unknown> {
-  // Only presets the sizing mapper understands: they are the ones `act` can
-  // click, and none of them is written in table currency.
-  const presets = (presetsFromLabels(t.presets) ?? []).map((p) => p.label);
+/** get_table's shape version. 2: hand/turn ids, clock, legal sizes, seat status (2026-11-21). */
+const TABLE_SCHEMA_VERSION = 2;
+
+/** Ids an AI can pin a decision to, on every live reply. */
+function idsOf(t: DomTable): Record<string, unknown> {
+  const h = t.hand;
   return {
+    tableId: t.tableId,
+    handId: h?.handId ?? null,
+    handNumber: h?.handNumber ?? null,
+    turnId: h?.turnId ?? null,
+    seq: h?.seq ?? null,
+    stateHash: h?.stateHash ?? null,
+  };
+}
+
+/**
+ * The turn clock.
+ *
+ * Who is acting comes from the timer the client draws on that seat. The time
+ * left is measured, not looked up: the reader sees only the fraction of the
+ * bar remaining, and the length of a full bar varies (about 14 s for a betting
+ * turn, shorter for other prompts), so seconds appear once two reads of the
+ * same clock, at least 0.6 s apart, have given the rate. Before that
+ * `fractionRemaining` is filled and `remainingMs` / `deadlineAt` are null —
+ * not zero. Until 2026-12-01 none of this was readable at all: the reader was
+ * testing the wrong element, and `onClock` was false in every row ever served.
+ */
+function clockView(t: DomTable, now = Date.now()): Record<string, unknown> {
+  const c = t.clock ?? null;
+  const marked = c?.seat ?? t.seats.find((s) => (s.onClock || s.active) && !s.empty)?.index ?? null;
+  const since = t.hand?.heroTurnSince ?? null;
+  const measured = c?.remainingMs ?? null;
+  return {
+    actingSeat: marked ?? (t.turn === 'ours' ? t.heroIndex : null),
+    actingSeatSource: marked !== null ? 'seat-timer' : t.turn === 'ours' ? 'action-bar' : null,
+    heroTurnObservedAt: since,
+    heroTurnElapsedMs: since !== null ? now - since : null,
+    fractionRemaining: c?.fractionRemaining ?? null,
+    remainingMs: measured !== null && c?.deadlineAt != null ? Math.max(0, c.deadlineAt - now) : null,
+    deadlineAt: c?.deadlineAt ?? null,
+    totalMs: c?.totalMs ?? null,
+    clockObservedAt: c?.observedSince ?? null,
+    timeBank: t.timeBankSec != null ? { availableMs: t.timeBankSec * 1000, inUse: null } : null,
+    note:
+      marked === null
+        ? 'Nobody is on the clock in this read.'
+        : measured === null
+          ? 'The clock is running but its speed has not been measured yet: read again at least 0.6s later in the same turn for remainingMs and deadlineAt. They are null, not zero.'
+          : 'remainingMs is measured from how fast the client\u2019s own timer bar is shrinking in this turn. timeBank shows only on your own turn; whether it is in use is not readable (null).',
+  };
+}
+
+interface PricedPreset {
+  label: string;
+  toBB: number | null;
+  additionalBB: number | null;
+  allIn: boolean;
+  enabled: boolean;
+}
+
+/** Each sizing preset on screen with what it will put in, as a street total. */
+function presetsPriced(t: DomTable): PricedPreset[] {
+  const hero = t.seats[t.heroIndex];
+  const heroBet = hero?.betBB ?? 0;
+  const heroAll = hero ? hero.stackBB + hero.betBB : null;
+  return (presetsFromLabels(t.presets) ?? []).map((p) => {
+    const to = p.allIn ? heroAll : presetTargetBB(p, t.potBB, t.toCallBB);
+    const toBB = to !== null ? r2(heroAll !== null && heroAll > 0 ? Math.min(to, heroAll) : to) : null;
+    return {
+      label: p.label,
+      toBB,
+      additionalBB: toBB !== null ? r2(Math.max(0, toBB - heroBet)) : null,
+      allIn: !!p.allIn || (toBB !== null && heroAll !== null && heroAll > 0 && toBB >= heroAll - 0.005),
+      enabled: true,
+    };
+  });
+}
+
+/** The buttons with both amount conventions, and BET/RAISE with their legal band and presets. */
+function actionsView(t: DomTable): Array<Record<string, unknown>> {
+  const hero = t.seats[t.heroIndex];
+  const heroBet = hero?.betBB ?? 0;
+  const heroAll = hero ? r2(hero.stackBB + hero.betBB) : null;
+  const lim = t.hand?.betLimits ?? null;
+  const presets = presetsPriced(t);
+  const out: Array<Record<string, unknown>> = [];
+  for (const b of t.buttons) {
+    const a = actionView(b, t.chipsPerBB, heroBet);
+    if (!a) continue;
+    if (a.action !== 'BET' && a.action !== 'RAISE') {
+      out.push({ ...a });
+      continue;
+    }
+    out.push({
+      ...a,
+      minToBB: lim?.minBB != null ? r2(lim.minBB) : null,
+      maxToBB: lim?.maxBB != null ? r2(lim.maxBB) : heroAll,
+      stepBB: null,
+      limitReason: lim?.maxBB != null && heroAll !== null && lim.maxBB < heroAll - 0.005 ? 'table_limit' : 'stack',
+      canType: t.hasBetInput,
+      presets,
+    });
+  }
+  return out;
+}
+
+function tableView(t: DomTable): Record<string, unknown> {
+  const h = t.hand;
+  const hero = t.seats[t.heroIndex];
+  const status = (i: number) => h?.seatStatus[i] ?? null;
+  const streetBets = t.seats.reduce((a, s) => a + (s.empty ? 0 : s.betBB), 0);
+  const stack = hero?.stackBB ?? t.heroStackBB;
+  return {
+    schemaVersion: TABLE_SCHEMA_VERSION,
     at: t.at,
+    ...idsOf(t),
+    view: h?.view ?? (t.seats.length ? 'table' : 'no_table'),
+    phase: h?.phase ?? null,
     turn: t.turn,
+    clock: clockView(t),
     board: t.board,
+    ...(h?.runItTwice ? { boards: h.boards, runItTwice: true } : {}),
+    boardComplete: h?.boardComplete ?? null,
+    // The pot as the client prints it: the current street's chips are in it.
     potBB: r2(t.potBB),
+    potIncludesStreetBets: true,
+    streetBetsBB: r2(streetBets),
+    potCollectedBB: r2(Math.max(0, t.potBB - streetBets)),
+    // The price as printed; callAmountBB is what a call can actually cost.
     toCallBB: r2(t.toCallBB),
+    callAmountBB: r2(stack > 0 ? Math.min(t.toCallBB, stack) : t.toCallBB),
+    allInCall: stack > 0 && t.toCallBB > 0 && t.toCallBB >= stack - 0.005,
     anteBB: r2(t.anteBB),
     // False when the blinds did not read and the conversion to bb is a carry
     // or a guess: every amount below is then less certain than it looks.
     stakeVerified: t.bigBlind > 0 && !t.blindsCarried,
     dealtIn: t.dealtIn,
+    buttonSeat: h && h.dealerSeat >= 0 ? h.dealerSeat : null,
+    sbSeat: h && h.sbSeat >= 0 ? h.sbSeat : null,
+    bbSeat: h && h.bbSeat >= 0 ? h.bbSeat : null,
+    positionSource: h?.positionSource ?? null,
+    positionsFrozen: h?.positionsFrozen ?? false,
     hero: {
       seat: t.heroIndex,
+      identifiedBy: h?.heroIdentifiedBy ?? (t.heroIndex >= 0 ? 'username' : null),
+      status: t.heroIndex < 0 ? 'not_seated' : t.sittingOut ? 'sitting_out' : (status(t.heroIndex)?.status ?? null),
+      nameReadable: t.heroIndex >= 0 ? (status(t.heroIndex)?.nameReadable ?? null) : null,
       position: t.heroPosition,
       stackBB: r2(t.heroStackBB),
       stackReadable: t.heroStackReadable,
+      betBB: r2(hero?.betBB ?? 0),
       folded: t.heroFolded,
       cards: t.heroIndex >= 0 ? (t.seats[t.heroIndex]?.cards ?? []) : [],
+      cardsComplete: h?.holeCardsComplete ?? null,
       cardsFaceDown: t.cardsFaceDown,
+      // The client's Open prompt is up, or hero's dealt cards cannot be read:
+      // open_cards (or wait_for_turn) reveals them.
+      openCardsRequired: needsOpen(t),
+      sittingOut: t.sittingOut,
     },
     seats: t.seats
       .filter((s) => !s.empty)
       .map((s) => ({
         seat: s.index,
         name: s.name,
+        status: status(s.index)?.status ?? null,
+        nameReadable: status(s.index)?.nameReadable ?? null,
         stackBB: r2(s.stackBB),
         betBB: r2(s.betBB),
         position: s.position,
         dealtIn: s.dealtIn,
         folded: s.folded,
-        onClock: s.active,
+        onClock: s.onClock ?? s.active,
         dealer: s.dealer,
         hero: s.hero,
         cards: s.cards,
         badge: s.lastAction,
       })),
-    actions: t.buttons.map((b) => actionView(b, t.chipsPerBB)).filter((x) => x !== null),
-    presets,
+    handActions: handActionsFor(t),
+    actions: actionsView(t),
+    // Labels, as before; presetOptions prices each one.
+    presets: (presetsFromLabels(t.presets) ?? []).map((p) => p.label),
+    presetOptions: presetsPriced(t),
     hasBetInput: t.hasBetInput,
     confirmFold: t.confirmFold,
     // One warning names the carried stake in table currency.
@@ -361,9 +509,64 @@ function tableView(t: DomTable): Record<string, unknown> {
   };
 }
 
+// ── The current hand's action history (inferred) ──────────────────────────
+//
+// The autopilot rebuilds everybody's hand history from its own reads; under
+// MCP play nothing did, so get_table had a last-action badge per seat and no
+// order or amounts. The same builder, fed from every read this server makes
+// while the autopilot is off. Inferred from polled reads: an action between
+// two reads is still found (chips moved, or the order passed a seat), but its
+// moment is only as exact as the polling.
+
+const mcpHistory = new HandHistoryBuilder();
+let historyHand: number | null = null;
+let historyActs: Array<Extract<HHEvent, { kind: 'act' }>> = [];
+let historyAt = 0;
+
+function feedHistory(t: DomTable): void {
+  if (autopilot.isRunning()) return;
+  if (t.at <= historyAt) return;
+  historyAt = t.at;
+  for (const ev of mcpHistory.feed({ ...t, smallBlind: 0.5, bigBlind: 1 })) {
+    if (ev.kind === 'hand-start') {
+      historyHand = ev.hand;
+      historyActs = [];
+    } else if (ev.kind === 'act' && ev.hand === historyHand) {
+      historyActs.push(ev);
+    }
+    if (recorder.isRecording()) {
+      const { kind, ...data } = ev;
+      recorder.write(kind, { ...data, via: 'mcp-reader' });
+    }
+  }
+}
+
+function handActionsFor(t: DomTable): Array<Record<string, unknown>> {
+  if (autopilot.isRunning() || !t.hand?.handId) return [];
+  return historyActs.map((a, i) => ({
+    seq: i + 1,
+    street: a.street,
+    seat: a.seat,
+    name: a.name,
+    type: a.action.toLowerCase(),
+    amountBB: r2(a.amountBB),
+    toBB: r2(a.toBB),
+    at: a.at,
+    source: 'inferred',
+    via: a.via,
+  }));
+}
+
 async function liveTable(): Promise<DomTable> {
-  if (!stakeTable.isConnected()) throw new Error('Not connected to a table. The user connects on the Browser page.');
-  return stakeTable.read(getSettings().tableUsername);
+  if (!stakeTable.isConnected()) throw new ToolError('NOT_CONNECTED', 'Not connected to a table. The user connects on the Browser page.');
+  let t: DomTable;
+  try {
+    t = await stakeTable.read(getSettings().tableUsername);
+  } catch (err) {
+    throw new ToolError('NOT_CONNECTED', `The table could not be read: ${(err as Error).message}`, { reason: 'table_disconnected' });
+  }
+  feedHistory(t);
+  return t;
 }
 
 function profileView(p: StrategyProfile, s: AppSettings): Record<string, unknown> {
@@ -424,9 +627,259 @@ function position(v: unknown, what: string): Position {
   throw new Error(`${what} must be one of ${POSITIONS.join(', ')}.`);
 }
 
+// ── The screen reader, for any poker site ─────────────────────────────────
+//
+// An AI with eyes is the fastest way to set up a new site: it can look at the
+// table, propose every box, and name what each one shows. The reading itself
+// stays the app's (fast, exact, refusing what it was not taught); the AI is the
+// teacher, not the eyes on every hand.
+
+function visionProfileOrThrow(id?: unknown): ReturnType<typeof vision.listProfiles>[number] {
+  const want = typeof id === 'string' && id ? id : vision.status().profileId;
+  const p = vision.listProfiles().find((x) => x.id === want);
+  if (!p) throw new Error(want ? `No screen-reader profile "${want}".` : 'No profile selected: pass profileId, or call vision_target first.');
+  return p;
+}
+
+function stripDataUrl(url: string): string {
+  return url.replace(/^data:image\/png;base64,/, '');
+}
+
+function visionTools(): McpTool[] {
+  return [
+    {
+      name: 'vision_status',
+      description:
+        'The screen reader (plays poker sites other than Stake by reading the screen): whether it is set up, which profile and window it is on, whether the app is playing through it, what the profile is still missing, and what has been taught so far.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        const st = vision.status();
+        const profiles = vision.listProfiles().map((p) => ({ id: p.id, name: p.name, windowTitle: p.windowTitle, seats: p.seats.length }));
+        return {
+          ...st,
+          profiles,
+          ...(st.profileId ? { checklist: vision.problems(st.profileId), taught: vision.bookSummary(st.profileId) } : {}),
+        };
+      },
+    },
+    {
+      name: 'vision_windows',
+      description: 'List the open windows the screen reader could look at (title and client size in pixels).',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: async () => {
+        needScreenCapture();
+        return (await vision.listWindows()).map((w) => ({ hwnd: w.hwnd, title: w.title, w: w.w, h: w.h }));
+      },
+    },
+    {
+      name: 'vision_profile',
+      description:
+        'Get or save a screen-reader site profile. A profile is boxes drawn over the table window, every box as fractions of the window client area (x, y, w, h all 0-1). ' +
+        'Fields: id, name, windowTitle (text the window title contains), refSize {w,h}, heroSeat (index), seats [{stack, bet, dealer, cards, name}], pot, blinds or stake {smallBlind,bigBlind}, amountsInBB, ' +
+        'board [5 boxes], heroCards [2 boxes], turn (a marker that looks different on your turn), buttons [{id, rect, fixedLabel?}] (what a button does is read from its label each pass), betInput, amountIsAdded (the amount box takes chips to add rather than the raise-to total), potIncludesBets. ' +
+        'Omit profile to get the current one; pass profile to save (whole object). Saving changes no play.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          profileId: { type: 'string' },
+          profile: { type: 'object', description: 'The full profile to save.' },
+        },
+        additionalProperties: false,
+      },
+      handler: (a) => {
+        if (a.profile) {
+          // Saving can change which window title the reader looks for.
+          needScreenCapture();
+          const saved = vision.saveProfile(a.profile);
+          return { saved: saved.id, checklist: vision.problems(saved.id) };
+        }
+        const p = visionProfileOrThrow(a.profileId);
+        return { profile: p, checklist: vision.problems(p.id) };
+      },
+    },
+    {
+      name: 'vision_target',
+      description:
+        "Point the screen reader at a profile and its table window (found by the profile's windowTitle, or pass hwnd from vision_windows). Calibration only: the app does not play through it until vision_play.",
+      inputSchema: {
+        type: 'object',
+        required: ['profileId'],
+        properties: { profileId: { type: 'string' }, hwnd: { type: 'string' } },
+        additionalProperties: false,
+      },
+      handler: async (a) => {
+        needScreenCapture();
+        return vision.target(String(a.profileId), typeof a.hwnd === 'string' ? a.hwnd : null);
+      },
+    },
+    {
+      name: 'vision_screenshot',
+      description:
+        "A picture of the table window, with the profile's boxes listed in pixels. Pass region (an id from vision_read, e.g. \"seat3.stack\", \"board2\", \"button:right\") to get just what that box captured on the last read — use it to see what to teach.",
+      inputSchema: {
+        type: 'object',
+        properties: { region: { type: 'string' } },
+        additionalProperties: false,
+      },
+      handler: async (a): Promise<ToolContent> => {
+        needScreenCapture();
+        if (typeof a.region === 'string' && a.region) {
+          const img = vision.regionImages([a.region])[a.region];
+          if (!img) throw new Error(`No capture of "${a.region}" yet — call vision_read first.`);
+          return {
+            __content: [
+              { type: 'image', data: stripDataUrl(img), mimeType: 'image/png' },
+              { type: 'text', text: `Region ${a.region} as captured on the last read.` },
+            ],
+          };
+        }
+        const shot = await vision.calibrationShot();
+        const st = vision.status();
+        const p = st.profileId ? vision.listProfiles().find((x) => x.id === st.profileId) : null;
+        const boxes = p ? regionsOf(p).map((r) => ({ id: r.id, ...toScreen(r.rect, { x: 0, y: 0, w: shot.w, h: shot.h }) })) : [];
+        return {
+          __content: [
+            { type: 'image', data: stripDataUrl(shot.png), mimeType: 'image/png' },
+            { type: 'text', text: JSON.stringify({ window: shot.title, size: { w: shot.w, h: shot.h }, boxesInPixels: boxes }) },
+          ],
+        };
+      },
+    },
+    {
+      name: 'vision_detect',
+      description:
+        'Find the targeted table\'s layout automatically (seats, stacks, bets, names, cards, board, pot, dealer chip, buttons) and teach its font. action "start" with seconds (0-180, default 60) watches the table that long — sit through two or three hands, since buttons are only labelled on your turn and the board only exists after a flop — then merges every screenshot; seconds 0 judges one screenshot. "start" returns at once: poll "status" until running is false to get the result, or "stop" to finish early with what it has seen.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['start', 'status', 'stop'] },
+          seconds: { type: 'number', minimum: 0, maximum: 180 },
+        },
+        additionalProperties: false,
+      },
+      handler: (a) => {
+        needScreenCapture();
+        const action = String(a.action);
+        if (action === 'stop') return { stopping: vision.stopDetect(), progress: vision.detectProgress() };
+        if (action === 'start') {
+          if (vision.detectProgress().running) throw new Error('Detection is already running: poll status, or stop it.');
+          const seconds = typeof a.seconds === 'number' && Number.isFinite(a.seconds) ? Math.max(0, Math.min(180, a.seconds)) : 60;
+          lastDetect = { done: false };
+          vision
+            .autoDetect(getSettings().tableUsername, { watchSeconds: seconds })
+            .then((r) => {
+              lastDetect = {
+                done: true,
+                result: {
+                  seats: r.profile.seats.length,
+                  buttons: r.profile.buttons.map((b) => b.id),
+                  board: r.profile.board.length,
+                  heroCards: r.profile.heroCards.length,
+                  notes: r.notes,
+                  guessed: r.guessed,
+                  markersTaught: r.markersTaught,
+                  fontTaught: r.font.taught.length,
+                  ms: r.ms,
+                  checklist: vision.problems(r.profile.id),
+                },
+              };
+            })
+            .catch((err: Error) => {
+              lastDetect = { done: true, error: err.message };
+            });
+          return { started: true, seconds, progress: vision.detectProgress() };
+        }
+        return { progress: vision.detectProgress(), ...lastDetect };
+      },
+    },
+    {
+      name: 'vision_read',
+      description:
+        'Read every box once and report what each one shows: text read (or "?" for characters not taught), card/marker matches, timing, and the table it adds up to (pot, board, your cards, seats, buttons). Unknowns are what vision_teach is for.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: async () => {
+        const r = await vision.readAll(getSettings().tableUsername);
+        return {
+          ms: r.ms,
+          warnings: r.warnings,
+          regions: r.regions,
+          table: {
+            pot: r.raw.pot,
+            blinds: [r.raw.smallBlind, r.raw.bigBlind],
+            board: r.raw.board,
+            heroCards: r.raw.seats[r.raw.heroIndex]?.cards ?? [],
+            seats: r.raw.seats.map((s) => ({
+              seat: s.index + 1,
+              name: s.name,
+              stack: s.stack,
+              bet: s.bet,
+              dealer: s.dealer,
+              inHand: s.faceDown + s.cards.length > 0,
+              empty: s.empty,
+            })),
+            buttons: r.raw.buttons.map((b) => b.label),
+            presets: r.raw.presets.map((b) => b.label),
+            yourTurn: r.notes.turn,
+          },
+        };
+      },
+    },
+    {
+      name: 'vision_teach',
+      description:
+        'Tell the screen reader what a box shows right now (as of the last vision_read). Text boxes and buttons: exactly what it says, e.g. "1,234.50" or "Call 2.50" (use _ for an icon you cannot type). Cards: "Ah", "Td", "none" (empty slot) or "back" (face down). Markers (turn, dealer, seat cards): "on" or "off". Teach each character, card and marker state once and it is known everywhere on this site.',
+      inputSchema: {
+        type: 'object',
+        required: ['region', 'answer'],
+        properties: { region: { type: 'string' }, answer: { type: 'string' } },
+        additionalProperties: false,
+      },
+      handler: async (a) => {
+        const r = await vision.teachRegion(String(a.region), String(a.answer));
+        if (!r.ok) throw new Error(r.message);
+        return r.message;
+      },
+    },
+    {
+      name: 'vision_play',
+      description:
+        'Make the screen reader the table the app plays through (on: true), or go back to the browser (on: false). Once on, get_table, solve, wait_for_turn, act and the autopilot all use this window. Needs "allow actions" and a complete profile.',
+      inputSchema: {
+        type: 'object',
+        required: ['on'],
+        properties: { on: { type: 'boolean' } },
+        additionalProperties: false,
+      },
+      handler: (a) => {
+        needActions();
+        if (autopilot.isRunning()) throw new Error('Stop the autopilot before switching table source.');
+        return a.on ? vision.activate() : vision.deactivate();
+      },
+    },
+  ];
+}
+
+/** The last vision_detect started over MCP: still going, or how it ended. */
+let lastDetect: { done: boolean; result?: Record<string, unknown>; error?: string } = { done: false };
+
 function needActions(): AppSettings {
   const s = getSettings();
   if (!s.mcp.allowActions) throw new Error('This connection may not act: switch on "Allow actions" on the AI Access page.');
+  return s;
+}
+
+/**
+ * The screen reader's set-up tools can list every open window, point at any of
+ * them and return a picture. Until 2.8.0 that needed no permission at all:
+ * `vision_windows`, `vision_target` and `vision_screenshot` were classed as
+ * read-only, so a connected client could look at anything on the desktop.
+ */
+function needScreenCapture(): AppSettings {
+  const s = getSettings();
+  if (!s.mcp.allowScreenCapture) {
+    throw new Error('This connection may not look at the screen: switch on "Allow screen capture" on the AI Access page.');
+  }
   return s;
 }
 
@@ -604,6 +1057,64 @@ let deadlineClient: string | null = null;
 /** Clicks are serialised: the AI's act and the deadline must never both press. */
 let clickChain: Promise<unknown> = Promise.resolve();
 
+// ── Who may act ───────────────────────────────────────────────────────────
+//
+// Any connected client could call act, and a second client once did in the
+// middle of somebody's session. A lease makes one client the only one that
+// can press: while it is held, act (and an armed wait_for_turn, and autopilot
+// start) from anyone without the token is refused. Optional: with no lease
+// held nothing changes.
+
+interface Lease {
+  token: string;
+  owner: string;
+  acquiredAt: number;
+  expiresAt: number;
+}
+let lease: Lease | null = null;
+const LEASE_DEFAULT_SEC = 60;
+const LEASE_MAX_SEC = 3600;
+
+function leaseNow(): Lease | null {
+  if (lease && Date.now() >= lease.expiresAt) lease = null;
+  return lease;
+}
+
+/** Throws LEASE_HELD when another client holds the lease; renews it for the holder. */
+function checkLease(token: unknown, what: string): void {
+  const l = leaseNow();
+  if (!l) return;
+  if (typeof token === 'string' && token === l.token) {
+    l.expiresAt = Math.max(l.expiresAt, Date.now() + LEASE_DEFAULT_SEC * 1000);
+    return;
+  }
+  throw new ToolError('LEASE_HELD', `${what} refused: "${l.owner}" holds the action lease until ${new Date(l.expiresAt).toISOString()}. Pass its leaseToken, or wait for it to lapse.`, {
+    owner: l.owner,
+    expiresAt: l.expiresAt,
+  });
+}
+
+function leaseView(): Record<string, unknown> | null {
+  const l = leaseNow();
+  return l ? { owner: l.owner, acquiredAt: l.acquiredAt, expiresAt: l.expiresAt } : null;
+}
+
+// Retrying an act after an unclear network error must not press twice: the
+// same idempotencyKey returns the first call's result (or waits for it).
+const actResults = new Map<string, { at: number; result: Promise<Record<string, unknown>> }>();
+const ACT_KEY_TTL_MS = 10 * 60 * 1000;
+
+function rememberAct(key: string, result: Promise<Record<string, unknown>>): void {
+  const now = Date.now();
+  for (const [k, v] of actResults) if (now - v.at > ACT_KEY_TTL_MS || actResults.size > 200) actResults.delete(k);
+  actResults.set(key, { at: now, result });
+}
+
+/** Bumped to end every wait in progress (stop_all, cancel). */
+let waitGeneration = 0;
+/** The wait in progress, if any, for get_status. */
+let waiting: { client: string | null; since: number; routine: boolean; fallback: boolean } | null = null;
+
 function withClickLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = clickChain.then(fn, fn);
   clickChain = run.catch(() => undefined);
@@ -624,15 +1135,41 @@ async function waitForTurn(opts: {
   /** Let the engine play routine spots at once; see isRoutine. */
   routine: boolean;
   askMinPotBB: number;
+  /** The lease token, when a lease is held: without it nothing is armed or auto-played. */
+  leaseToken?: unknown;
 }): Promise<Record<string, unknown>> {
   const until = Date.now() + opts.timeoutSec * 1000;
+  const generation = waitGeneration;
+  // Someone else holds the lease: watch only, whatever was asked for.
+  let leaseNote: string | null = null;
+  try {
+    checkLease(opts.leaseToken, 'Acting');
+  } catch (err) {
+    opts = { ...opts, fallback: false, routine: false };
+    leaseNote = (err as Error).message.replace(/^Acting refused/, 'Routine play and the deadline are off');
+  }
+  waiting = { client: opts.client, since: Date.now(), routine: opts.routine, fallback: opts.fallback };
+  try {
+    const r = await waitLoop(opts, until, generation);
+    return leaseNote ? { ...r, lease: leaseNote } : r;
+  } finally {
+    waiting = null;
+  }
+}
+
+async function waitLoop(
+  opts: { timeoutSec: number; deadlineSec: number; fallback: boolean; notKey?: string | null; client: string | null; routine: boolean; askMinPotBB: number },
+  until: number,
+  generation: number,
+): Promise<Record<string, unknown>> {
   let last: DomTable | null = null;
   let skipKey = opts.notKey ?? null;
   const played: string[] = [];
   let lastOpenAt = 0;
   let sitBacks = 0;
   for (;;) {
-    if (autopilot.isRunning()) throw new Error('The autopilot is running. Stop it first (autopilot stop), or let it play.');
+    if (autopilot.isRunning()) throw new ToolError('AUTOPILOT_RUNNING', 'The autopilot is running. Stop it first (autopilot stop), or let it play.');
+    if (generation !== waitGeneration) return { status: 'cancelled', message: 'The wait was cancelled (stop_all or cancel_wait).' };
     const s = getSettings();
     let t = await liveTable();
     // The table-keeping a player does while waiting, which the autopilot
@@ -658,7 +1195,7 @@ async function waitForTurn(opts: {
       // be covered. A spot already played but still on screen for a beat is
       // skipped: wait for the next one.
       const open = deadline.openFor(key);
-      if (open) return withPlayed(packetView(t, open, Date.now(), null), played);
+      if (open) return withPlayed(t, packetView(t, open, Date.now(), null), played);
       if (key !== skipKey && !deadline.settled(key)) {
         const advice = await solveNow();
         const previous = deadline.takePrevious();
@@ -681,22 +1218,24 @@ async function waitForTurn(opts: {
             logger.warn(`[mcp] routine play failed, handing the spot over: ${(err as Error).message}`);
             if (spot.state === 'open' && opts.fallback) {
               const again = deadline.issue(key, advice, opts.deadlineSec * 1000);
-              return withPlayed(packetView(t, again, Date.now(), previous), played);
+              return withPlayed(t, packetView(t, again, Date.now(), previous), played);
             }
-            return withPlayed(packetView(t, spot, Date.now(), previous), played);
+            return withPlayed(t, packetView(t, spot, Date.now(), previous), played);
           }
         }
         const armed = opts.fallback && s.mcp.allowActions;
         deadlineClient = opts.client;
         const spot = deadline.issue(key, advice, armed ? opts.deadlineSec * 1000 : null);
-        return withPlayed(packetView(t, spot, Date.now(), previous), played);
+        return withPlayed(t, packetView(t, spot, Date.now(), previous), played);
       }
     }
     if (Date.now() >= until) {
       const previous = deadline.takePrevious();
       return {
         status: 'waiting',
+        ...(last ? idsOf(last) : {}),
         turn: last?.turn ?? null,
+        ...(last ? { openCardsRequired: needsOpen(last) } : {}),
         ...(last?.blocking ? { blocking: last.blocking } : {}),
         ...(last?.sittingOut ? { sittingOut: true, sitBackClicks: sitBacks } : {}),
         ...(previous ? { previous } : {}),
@@ -708,8 +1247,9 @@ async function waitForTurn(opts: {
   }
 }
 
-function withPlayed(packet: Record<string, unknown>, played: string[]): Record<string, unknown> {
-  return played.length ? { ...packet, autoPlayed: played } : packet;
+function withPlayed(t: DomTable, packet: Record<string, unknown>, played: string[]): Record<string, unknown> {
+  const out = { ...idsOf(t), ...packet, clock: clockView(t), actions: actionsView(t), presetOptions: presetsPriced(t), openCardsRequired: needsOpen(t) };
+  return played.length ? { ...out, autoPlayed: played } : out;
 }
 
 /** The engine's answer to the spot on screen, or null when it will not give one. */
@@ -754,9 +1294,95 @@ interface ActArgs {
   via: 'ai' | 'deadline' | 'routine';
   /** Honour "allow all-ins" the way the autopilot does: refuse a stack-off. */
   allInGate: boolean;
+  /** Refuse unless the table is still on this hand / this turn / this exact state. */
+  expectHandId?: string | null;
+  expectTurnId?: string | null;
+  expectStateHash?: string | null;
+  /** exact: type the size (refuse if it cannot be typed); preset: nearest preset; auto: preset within maxDeviationPct, else type. */
+  sizing?: 'exact' | 'preset' | 'auto';
+  maxDeviationPct?: number | null;
+  /** Refuse instead of moving a typed amount onto the box's min or max. Default: true for exact sizing. */
+  failOnClamp?: boolean | null;
+  /** How long to watch the table for the action to land. 0 skips the check. */
+  confirmMs?: number;
 }
 
 type ActResult = Record<string, unknown> & { action: string; sizeBB: number; key: string };
+
+const CONFIRM_DEFAULT_MS = 1500;
+const CONFIRM_MAX_MS = 5000;
+
+/** What actually happened after a click, read back off the table. */
+interface ActConfirmation {
+  status: 'confirmed' | 'timeout' | 'unknown';
+  /** Hero's street total after the action, when the street did not end. */
+  executedToBB: number | null;
+  /** Chips that left hero's stack. */
+  executedAdditionalBB: number | null;
+  handId: string | null;
+  turnId: string | null;
+  confirmedAt: number | null;
+  /** What the confirming read showed. */
+  observed: string;
+}
+
+async function confirmAct(before: DomTable, action: string, waitMs: number): Promise<ActConfirmation> {
+  const hero0 = before.seats[before.heroIndex];
+  const base = { handId: before.hand?.handId ?? null, turnId: before.hand?.turnId ?? null };
+  if (waitMs <= 0) return { status: 'unknown', executedToBB: null, executedAdditionalBB: null, ...base, confirmedAt: null, observed: 'not checked (confirmMs: 0)' };
+  const until = Date.now() + waitMs;
+  let last: DomTable | null = null;
+  for (;;) {
+    await sleep(150);
+    try {
+      last = await stakeTable.read(getSettings().tableUsername);
+    } catch {
+      last = null;
+    }
+    if (last) {
+      const sameHand = (last.hand?.handId ?? null) === base.handId;
+      const sameStreet = sameHand && last.board.length === before.board.length;
+      const moved = !sameHand || !sameStreet || last.turn !== 'ours' || (last.hand?.turnId ?? null) !== base.turnId;
+      const hero = last.seats[last.heroIndex];
+      if (moved && hero && hero0) {
+        const stackKnown = before.heroStackReadable && last.heroStackReadable && sameHand;
+        const added = stackKnown ? r2(Math.max(0, hero0.stackBB - hero.stackBB)) : null;
+        const toBB = sameStreet ? r2(hero.betBB) : added !== null ? r2(hero0.betBB + added) : null;
+        const folded = action === 'FOLD' ? (hero.folded || !sameHand ? 'hero folded' : 'hero not shown folded') : null;
+        return {
+          status: 'confirmed',
+          executedToBB: action === 'FOLD' ? null : toBB,
+          executedAdditionalBB: action === 'FOLD' ? 0 : added,
+          ...base,
+          confirmedAt: Date.now(),
+          observed: [
+            !sameHand ? 'a new hand began' : !sameStreet ? 'the street ended' : last.turn !== 'ours' ? 'the turn passed' : 'the spot changed',
+            folded,
+          ]
+            .filter(Boolean)
+            .join('; '),
+        };
+      }
+    }
+    if (Date.now() >= until) break;
+  }
+  return {
+    status: last ? 'timeout' : 'unknown',
+    executedToBB: null,
+    executedAdditionalBB: null,
+    ...base,
+    confirmedAt: null,
+    observed: last ? `still hero's turn on the same spot after ${waitMs}ms` : 'the table could not be read',
+  };
+}
+
+function staleCheck(t: DomTable, a: ActArgs): void {
+  const h = t.hand;
+  const now = { tableId: t.tableId, handId: h?.handId ?? null, turnId: h?.turnId ?? null, stateHash: h?.stateHash ?? null, turn: t.turn };
+  if (a.expectHandId && a.expectHandId !== now.handId) throw new ToolError('STALE_TURN', `The table is on hand ${now.handId ?? 'none'}, not ${a.expectHandId}. Nothing was clicked.`, { reason: 'stale_turn', clicked: [], ...now });
+  if (a.expectTurnId && a.expectTurnId !== now.turnId) throw new ToolError('STALE_TURN', `The spot has changed since turnId ${a.expectTurnId} (now ${now.turnId ?? 'not your turn'}). Nothing was clicked.`, { reason: 'stale_turn', clicked: [], ...now });
+  if (a.expectStateHash && a.expectStateHash !== now.stateHash) throw new ToolError('STALE_TURN', 'The table has changed since that read. Nothing was clicked.', { reason: 'stale_turn', clicked: [], ...now });
+}
 
 /** Press one action at the live table. Shared by the act tool and the deadline. The caller holds the click lock. */
 async function performAct(a: ActArgs): Promise<ActResult> {
@@ -765,37 +1391,60 @@ async function performAct(a: ActArgs): Promise<ActResult> {
   if (needsOpen(table) && s.autoOpenCards) {
     if (await stakeTable.clickOpen()) table = await liveTable();
   }
-  if (table.turn !== 'ours') throw new Error(`It is not the hero's turn (turn: ${table.turn}).`);
-  if (table.blocking) throw new Error(`The read is not usable: ${table.blocking}`);
+  if (table.turn !== 'ours') throw new ToolError('NOT_HERO_TURN', `It is not the hero's turn (turn: ${table.turn}).`, { turn: table.turn, ...idsOf(table) });
+  if (table.blocking) throw new ToolError('READ_BLOCKED', `The read is not usable: ${table.blocking}`);
+  staleCheck(table, a);
   const hero = table.seats[table.heroIndex];
   if (!hero) throw new Error('Could not find the hero seat.');
   const key = spotKey(table);
   let action = a.action as ActionPlan['action'];
   const sizeBB = a.sizeBB;
-  if ((action === 'BET' || action === 'RAISE') && !(sizeBB > 0)) throw new Error('BET and RAISE need a positive sizeBB.');
+  if ((action === 'BET' || action === 'RAISE') && !(sizeBB > 0)) throw new ToolError('BAD_SIZE', 'BET and RAISE need a positive sizeBB.');
   const eff = effectiveStack(table);
   const street = streetOf(parseCards(table.board.join(' ')));
   const onScreen = presetsFromLabels(table.presets);
   const engineAction = action as 'FOLD' | 'CHECK' | 'CALL' | 'BET' | 'RAISE' | 'ALL-IN';
-  const sizing = describeSizing(engineAction, sizeBB, table.potBB, street, eff, onScreen ?? undefined, table.toCallBB);
+  const mode = a.sizing ?? 'auto';
+  const maxDrift =
+    typeof a.maxDeviationPct === 'number'
+      ? Math.max(0, a.maxDeviationPct) / 100
+      : mode === 'exact'
+        ? 0
+        : mode === 'preset'
+          ? Infinity
+          : DEFAULT_PRESET_DRIFT;
+  const sizing = describeSizing(engineAction, sizeBB, table.potBB, street, eff, onScreen ?? undefined, table.toCallBB, maxDrift);
   let exactBB = sizing.exactBB;
   let allInIsOneClick = false;
+  const heroAll = r2(hero.stackBB + hero.betBB);
   if (action === 'BET' || action === 'RAISE' || action === 'ALL-IN') {
     const sizeable = (sizing.preset !== null && onScreen !== null) || table.hasBetInput;
     if (!sizeable) {
       const shoveOnBar = table.buttons.some((b) => ALL_IN_RE.test(b)) && !(onScreen ?? []).some((p) => p.allIn);
-      if (!shoveOnBar) throw new Error(`No sizing control on screen for a ${action}. Buttons: ${bbText(table.buttons.join(', '), table.chipsPerBB) || 'none'}.`);
+      if (!shoveOnBar || (mode === 'exact' && action !== 'ALL-IN' && sizeBB < heroAll - 0.005)) {
+        throw new ToolError('NO_CONTROL', `No sizing control on screen for a ${action} of ${r2(sizeBB)}bb. Nothing was clicked.`, {
+          buttons: actionsView(table),
+          presets: presetsPriced(table),
+        });
+      }
       allInIsOneClick = true;
       action = 'ALL-IN';
     }
   }
-  if (action === 'ALL-IN' && !allInIsOneClick) exactBB = Number((hero.stackBB + hero.betBB).toFixed(2));
+  // Exact sizing with no box to type in: say what can be bet instead of clicking something else.
+  if (mode === 'exact' && (action === 'BET' || action === 'RAISE') && sizing.preset === null && !table.hasBetInput) {
+    throw new ToolError('NO_CONTROL', `${r2(sizeBB)}bb cannot be typed (no amount box) and no preset is exactly that. Nothing was clicked.`, {
+      presets: presetsPriced(table),
+      betLimits: table.hand?.betLimits ?? null,
+    });
+  }
+  if (action === 'ALL-IN' && !allInIsOneClick) exactBB = heroAll;
   const callIsAllIn = action === 'CALL' && table.toCallBB >= hero.stackBB * 0.98;
   // The deadline plays unattended, so it answers to the same switch the
   // autopilot does: a stack-off with "allow all-ins" off is the user's.
   if (a.allInGate && !s.autopilot.allowAllIn) {
     const via = commitsStack({ action: action as typeof engineAction, preset: sizing.preset, presetsOnScreen: onScreen, sizeBB: exactBB, stackBehindBB: hero.stackBB, toCallBB: table.toCallBB });
-    if (via) throw new Error(`${action} here puts the whole stack in and "allow all-ins" is off, so it was left to the user`);
+    if (via) throw new ToolError('ALL_IN_BLOCKED', `${action} here puts the whole stack in and "allow all-ins" is off, so it was left to the user`);
   }
   const plan: ActionPlan = {
     action,
@@ -804,52 +1453,146 @@ async function performAct(a: ActArgs): Promise<ActResult> {
     dryRun: a.dryRun,
     callIsAllIn,
     allInIsOneClick,
+    failOnClamp: typeof a.failOnClamp === 'boolean' ? a.failOnClamp : mode === 'exact',
   };
   const outcome = await stakeTable.act(plan);
   // The client asks before a fold it thinks you will regret, and covers
   // the action bar while it asks. Answer it the way the autopilot does:
   // a free check if it offers one, else the fold.
-  let confirmed: string | null = null;
+  let foldDialog: string | null = null;
   if (outcome.ok && !plan.dryRun && (action === 'FOLD' || action === 'CHECK')) {
     await sleep(450);
     const after = await stakeTable.read(s.tableUsername);
     if (after.confirmFold) {
       const check = after.confirmFold.canCheck;
       const answer = await stakeTable.act({ action: check ? 'CONFIRM-CHECK' : 'CONFIRM-FOLD', preset: null, amount: null, dryRun: false });
-      confirmed = answer.ok
+      foldDialog = answer.ok
         ? check
           ? 'the client offered a free check instead of the fold, and it was taken'
           : 'the fold was confirmed'
         : `the client asked to confirm and the answer did not land: ${answer.message}`;
     }
   }
+
+  // What was planned, in the units the request used: the street total.
+  const ran = outcome.plan.length ? outcome.plan : [];
+  const usedPreset = plan.preset !== null && ran.includes(plan.preset) ? plan.preset : null;
+  const typed = !usedPreset && plan.amount !== null && ran.some((l) => /^[0-9.,]+$/.test(l));
+  const control = allInIsOneClick ? 'all-in-button' : usedPreset ? 'preset' : typed ? 'typed' : 'button';
+  const adjustment = outcome.adjustment
+    ? {
+        reason: outcome.adjustment.reason,
+        requestedBB: r2(outcome.adjustment.requested / table.chipsPerBB),
+        appliedBB: r2(outcome.adjustment.applied / table.chipsPerBB),
+      }
+    : null;
+  let plannedToBB: number | null;
+  if (action === 'FOLD') plannedToBB = null;
+  else if (action === 'CHECK') plannedToBB = r2(hero.betBB);
+  else if (action === 'CALL') plannedToBB = r2(hero.betBB + Math.min(table.toCallBB, hero.stackBB));
+  else if (action === 'ALL-IN') plannedToBB = heroAll;
+  else if (usedPreset) {
+    const p = (onScreen ?? []).find((x) => x.label === usedPreset);
+    const to = p ? (p.allIn ? heroAll : presetTargetBB(p, table.potBB, table.toCallBB)) : null;
+    plannedToBB = to !== null ? r2(Math.min(to, heroAll)) : null;
+  } else plannedToBB = adjustment ? adjustment.appliedBB : r2(exactBB);
+  const requested = action === 'BET' || action === 'RAISE' || action === 'ALL-IN' ? r2(sizeBB || exactBB) : null;
+  const exact = requested === null || plannedToBB === null || action === 'ALL-IN' ? null : Math.abs(plannedToBB - requested) <= Math.max(0.01, requested * 0.005);
+  const instruction = `${plan.dryRun ? 'Would click' : 'Clicked'}: ${(plan.dryRun ? outcome.plan : outcome.clicked).map((l) => bbText(l, table.chipsPerBB)).join(' → ') || '(nothing)'}`;
+
+  const result = outcome.ok && !plan.dryRun ? await confirmAct(table, action, a.confirmMs ?? CONFIRM_DEFAULT_MS) : null;
+
   if (recorder.isRecording()) {
     recorder.write('observation', {
       what: a.via === 'ai' ? 'mcp-act' : `mcp-${a.via}-act`,
+      source: a.via === 'ai' ? 'mcp-client' : a.via,
       client: a.client,
       action,
-      sizeBB: exactBB,
-      preset: plan.preset,
+      requestedSizeBB: requested,
+      sizeBB: plannedToBB,
+      control,
+      preset: usedPreset,
       dryRun: plan.dryRun,
       ok: outcome.ok,
       clicked: outcome.clicked,
-      confirmed,
+      handId: table.hand?.handId ?? null,
+      turnId: table.hand?.turnId ?? null,
+      adjustment,
+      foldDialog,
+      result,
     });
   }
-  logger.info(`[mcp] ${a.via === 'ai' ? '' : a.via + ' '}act ${action}${sizeBB ? ` ${sizeBB}bb` : ''} → ${outcome.ok ? outcome.clicked.join(' → ') || 'planned' : outcome.message}`);
-  if (!outcome.ok) throw new Error(bbText(outcome.message, table.chipsPerBB));
+  logger.info(`[mcp] ${a.via === 'ai' ? '' : a.via + ' '}act ${action}${sizeBB ? ` ${sizeBB}bb` : ''} → ${outcome.ok ? outcome.clicked.join(' → ') || 'planned' : outcome.message}${result ? ` [${result.status}]` : ''}`);
+  if (!outcome.ok) {
+    const msg = bbText(outcome.message, table.chipsPerBB);
+    throw new ToolError(/outside the box's limits|minimum (bet|raise)/i.test(msg) ? 'BAD_SIZE' : 'CLICK_FAILED', msg, {
+      clicked: outcome.clicked.map((l) => bbText(l, table.chipsPerBB)),
+      ...(table.hand?.betLimits ? { betLimits: table.hand.betLimits } : {}),
+    });
+  }
   return {
     ok: true,
     dryRun: plan.dryRun,
     action,
-    sizeBB: exactBB,
+    // What was planned, not what was asked for: a preset worth a different
+    // amount used to come back here as the request.
+    sizeBB: plannedToBB ?? 0,
+    requestedSizeBB: requested,
+    plannedToBB,
+    plannedAdditionalBB: plannedToBB !== null ? r2(Math.max(0, plannedToBB - hero.betBB)) : 0,
+    control,
+    presetUsed: usedPreset,
+    exact,
+    ...(adjustment ? { adjustment } : {}),
+    ...(typed ? { typedBB: r2((adjustment ? adjustment.appliedBB : exactBB)) } : {}),
     key,
-    instruction: sizing.instruction,
+    ...idsOf(table),
+    instruction,
     clicked: outcome.clicked.map((l) => bbText(l, table.chipsPerBB)),
     plan: outcome.plan.map((l) => bbText(l, table.chipsPerBB)),
     message: bbText(outcome.message, table.chipsPerBB),
-    ...(confirmed ? { confirmed } : {}),
+    ...(result ? { result: { ...result, action } } : {}),
+    ...(foldDialog ? { foldDialog } : {}),
   };
+}
+
+/** One act, start to finish; the tool's handler wraps it in the idempotency cache. */
+async function actOnce(a: Record<string, unknown>, client: string | null, dryRun: boolean): Promise<Record<string, unknown>> {
+  // Claim the open spot before anything awaits, so the deadline cannot
+  // fire between the AI deciding and the click.
+  const claimed = dryRun ? null : deadline.claim();
+  let r: ActResult;
+  try {
+    r = await withClickLock(() =>
+      performAct({
+        action: String(a.action),
+        sizeBB: typeof a.sizeBB === 'number' ? a.sizeBB : 0,
+        dryRun,
+        client,
+        via: 'ai',
+        allInGate: false,
+        expectHandId: typeof a.expectHandId === 'string' ? a.expectHandId : null,
+        expectTurnId: typeof a.expectTurnId === 'string' ? a.expectTurnId : null,
+        expectStateHash: typeof a.expectStateHash === 'string' ? a.expectStateHash : null,
+        sizing: a.sizing === 'exact' || a.sizing === 'preset' ? a.sizing : 'auto',
+        maxDeviationPct: typeof a.maxDeviationPct === 'number' ? a.maxDeviationPct : null,
+        failOnClamp: typeof a.failOnClamp === 'boolean' ? a.failOnClamp : null,
+        confirmMs: typeof a.confirmMs === 'number' ? Math.min(CONFIRM_MAX_MS, Math.max(0, a.confirmMs)) : CONFIRM_DEFAULT_MS,
+      }),
+    );
+  } catch (err) {
+    // Nothing was pressed: hand the spot back to the deadline for
+    // whatever time it had left, so a bad size is not a clock fold.
+    if (claimed) deadline.release(claimed);
+    const cur = deadline.current;
+    if (!claimed && cur && cur.state === 'fallback') {
+      throw new ToolError('TOO_LATE', `Too late: ${cur.outcome ?? 'the deadline passed and the engine is playing this spot'}. (${(err as Error).message})`);
+    }
+    throw err;
+  }
+  const { key, ...acted } = r;
+  if (a.next !== true || dryRun) return acted;
+  return { ...acted, next: await waitForTurn(waitOpts(a, client, key)) };
 }
 
 const WAIT_DEFAULT_SEC = 25;
@@ -867,13 +1610,44 @@ function waitOpts(a: Record<string, unknown>, client: string | null, notKey: str
     client,
     routine: a.routine !== false,
     askMinPotBB: typeof a.askMinPotBB === 'number' ? Math.max(0, a.askMinPotBB) : 0,
+    leaseToken: a.leaseToken,
   };
 }
+
+/** Everything that can press a button right now, and on whose behalf. */
+function automationView(): Record<string, unknown> {
+  const cur = deadline.current;
+  const armed = cur && cur.state === 'open' && cur.deadlineAt !== null;
+  return {
+    autopilotRunning: autopilot.isRunning(),
+    pendingDeadline: armed
+      ? { decisionId: cur.id, owner: deadlineClient, deadlineAt: cur.deadlineAt, engineAction: cur.engine ? `${cur.engine.action}${cur.engine.sizeBB ? ` ${r2(cur.engine.sizeBB)}` : ''}` : null }
+      : null,
+    waitInProgress: waiting ? { client: waiting.client, since: waiting.since, routinePlay: waiting.routine, deadlineArmed: waiting.fallback } : null,
+    lease: leaseView(),
+    // Client names come from the handshake and are not per connection: this
+    // is whoever initialised last. The lease is the way to tell clients apart.
+    lastHandshakeClient: dispatcher?.clientName ?? null,
+    note: 'stop_all turns every one of these off. Hero actions are tagged in the session log by source: mcp-client, routine, deadline (MCP); the autopilot writes its own.',
+  };
+}
+
+/** Session tools say which session they read and whether it is the live one. */
+function sessionMeta(id: string): Record<string, unknown> {
+  const cur = recorder.currentSession()?.id ?? null;
+  return { sessionId: id, isCurrent: id === cur, recording: recorder.isRecording() };
+}
+
+/** Profile identity for audit: changes whenever anything that steers the engine changes. */
+function profileVersionOf(p: StrategyProfile | null, s: AppSettings): string {
+  return stableHash([p ? tuningOfProfile(p) : null, p?.charts ?? null, s.style, s.autopilot.bluff, strategyPackVersion() || null]);
+}
+
 
 // ── The tools ─────────────────────────────────────────────────────────────
 
 function tools(): McpTool[] {
-  return [
+  return annotate([
     {
       name: 'get_status',
       description:
@@ -901,18 +1675,159 @@ function tools(): McpTool[] {
             limits: { stopLossBB: s.autopilot.stopLossBB, stopWinBB: s.autopilot.stopWinBB, maxHands: s.autopilot.maxHands, maxMinutes: s.autopilot.maxMinutes, allowAllIn: s.autopilot.allowAllIn },
           },
           recording: recorder.currentSession(),
-          permissions: { allowActions: s.mcp.allowActions, allowStrategyEdits: s.mcp.allowStrategyEdits },
+          permissions: { allowActions: s.mcp.allowActions, allowStrategyEdits: s.mcp.allowStrategyEdits, allowScreenCapture: s.mcp.allowScreenCapture },
           tableUsername: s.tableUsername,
+          automation: automationView(),
         };
       },
     },
     {
       name: 'get_table',
       description:
-        'Read the live table right now: every seat (name, stack, chips in front, position, folded, on the clock, shown cards), the board, pot, price to call, whose turn it is, and the buttons as { action, amountBB } and the sizing presets on screen. Every amount is a plain number of big blinds.',
+        'Read the live table right now. Ids to pin a decision to (tableId, handId, handNumber, turnId, seq, stateHash; Krypt’s own, not the site’s game id), view and phase, whose turn it is and the clock as far as it can be seen (the client’s countdown is not readable yet, so deadline fields are null), every seat (name, status, stack, chips in front, position, folded, shown cards), the button/SB/BB seats with positionSource, the board (boards at run-it-twice), pot (potBB includes this street’s bets; streetBetsBB, potCollectedBB), toCallBB and callAmountBB (capped at the stack), this hand’s actions so far (handActions, inferred from reads), and the buttons with legal sizes: CALL/ALL-IN with additionalBB and toBB, BET/RAISE with minToBB, maxToBB and every preset priced as toBB. Every amount is a plain number of big blinds; a null means it could not be read, never zero.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       handler: async () => tableView(await liveTable()),
     },
+    {
+      name: 'wait_for_change',
+      description:
+        'Read-only: block until the table differs from a read you already have (pass its stateHash), then return the new get_table snapshot. Never clicks, never opens cards, never arms anything. Returns { changed: false } with the current snapshot when timeoutMs passes first. Cheaper than polling get_table.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sinceStateHash: { type: 'string', description: 'stateHash from your last get_table. Omit to return as soon as anything is read.' },
+          timeoutMs: { type: 'integer', minimum: 100, maximum: 55000, description: 'Default 10000.' },
+        },
+        additionalProperties: false,
+      },
+      handler: async (a) => {
+        const until = Date.now() + (typeof a.timeoutMs === 'number' ? a.timeoutMs : 10000);
+        const since = typeof a.sinceStateHash === 'string' ? a.sinceStateHash : null;
+        const generation = waitGeneration;
+        for (;;) {
+          const t = await liveTable();
+          const changed = since === null || t.hand?.stateHash !== since;
+          if (changed || Date.now() >= until || generation !== waitGeneration) return { changed, table: tableView(t) };
+          await sleep(120);
+        }
+      },
+    },
+    {
+      name: 'open_cards',
+      description: "Click the client's Open prompt so hero's dealt cards can be read. Reveals nothing to opponents and moves no chips. Needs \"allow actions\". Returns whether the cards read afterwards.",
+      inputSchema: { type: 'object', properties: { leaseToken: { type: 'string' } }, additionalProperties: false },
+      handler: async (a) => {
+        needActions();
+        checkLease(a.leaseToken, 'open_cards');
+        const before = await liveTable();
+        if (!needsOpen(before)) return { clicked: false, message: 'Nothing to open: the cards already read, or no hand is dealt.', ...idsOf(before), cards: before.seats[before.heroIndex]?.cards ?? [] };
+        const clicked = await withClickLock(() => stakeTable.clickOpen());
+        const after = await liveTable();
+        return { clicked, cardsRead: !needsOpen(after), cards: after.seats[after.heroIndex]?.cards ?? [], ...idsOf(after) };
+      },
+    },
+    {
+      name: 'set_seat_state',
+      description:
+        "Sit back in after the client benched hero (a time-out, a missed blind), with the chips already in the seat. Not a rebuy: no money moves. Sitting out is left to the user. Needs \"allow actions\".",
+      inputSchema: {
+        type: 'object',
+        required: ['sitIn'],
+        properties: { sitIn: { type: 'boolean', description: 'true: click back in. false is not supported (sit out from the client).' }, leaseToken: { type: 'string' } },
+        additionalProperties: false,
+      },
+      handler: async (a) => {
+        needActions();
+        checkLease(a.leaseToken, 'set_seat_state');
+        if (a.sitIn !== true) throw new ToolError('UNSUPPORTED', 'Sitting out is the user\'s to do from the client; only sitIn: true is supported.');
+        const t = await liveTable();
+        if (!t.sittingOut) return { clicked: false, sittingOut: false, message: 'Hero is not sitting out.' };
+        const clicked = await withClickLock(() => stakeTable.clickSitBack());
+        const after = await liveTable();
+        return { clicked, sittingOut: after.sittingOut };
+      },
+    },
+    {
+      name: 'lease',
+      description:
+        'Make this client the only one that can act. acquire returns a token; while the lease is held, act, open_cards, set_seat_state and autopilot start from anyone without the token are refused (LEASE_HELD), and wait_for_turn without it only watches. Every act with the token renews it. release gives it up; state shows who holds it. The user can always break it with stop_all.',
+      inputSchema: {
+        type: 'object',
+        required: ['command'],
+        properties: {
+          command: { type: 'string', enum: ['acquire', 'release', 'state'] },
+          ttlSec: { type: 'integer', minimum: 5, maximum: LEASE_MAX_SEC, description: `How long it lasts without an act. Default ${LEASE_DEFAULT_SEC}.` },
+          owner: { type: 'string', description: 'A name for whoever holds it. Default: the client name from the handshake.' },
+          leaseToken: { type: 'string', description: 'For release, or to re-acquire (extend) your own lease.' },
+        },
+        additionalProperties: false,
+      },
+      handler: (a, ctx) => {
+        const l = leaseNow();
+        if (a.command === 'state') return { lease: leaseView() };
+        if (a.command === 'release') {
+          if (!l) return { released: false, lease: null, message: 'No lease is held.' };
+          if (a.leaseToken !== l.token) throw new ToolError('LEASE_HELD', `Only the holder ("${l.owner}") can release the lease.`, { owner: l.owner, expiresAt: l.expiresAt });
+          lease = null;
+          return { released: true, lease: null };
+        }
+        needActions();
+        if (l && a.leaseToken !== l.token) throw new ToolError('LEASE_HELD', `"${l.owner}" already holds the lease until ${new Date(l.expiresAt).toISOString()}.`, { owner: l.owner, expiresAt: l.expiresAt });
+        const ttl = (typeof a.ttlSec === 'number' ? a.ttlSec : LEASE_DEFAULT_SEC) * 1000;
+        const now = Date.now();
+        lease = { token: l?.token ?? randomBytes(16).toString('base64url'), owner: typeof a.owner === 'string' && a.owner ? a.owner.slice(0, 60) : (ctx.client ?? 'mcp client'), acquiredAt: l?.acquiredAt ?? now, expiresAt: now + ttl };
+        return { leaseToken: lease.token, owner: lease.owner, expiresAt: lease.expiresAt };
+      },
+    },
+    {
+      name: 'stop_all',
+      description:
+        'Turn every automation off at once: stop the autopilot, disarm any wait_for_turn deadline (whoever armed it), end every wait in progress, and drop the lease. Needs no permission: stopping is always allowed. Returns what was running.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        const was = automationView();
+        if (autopilot.isRunning()) autopilot.stop('Stopped by stop_all from an AI client.');
+        deadline.reset();
+        waitGeneration++;
+        lease = null;
+        logger.warn('[mcp] stop_all: autopilot stopped, deadline disarmed, waits cancelled, lease dropped');
+        return { stopped: was, now: automationView() };
+      },
+    },
+    {
+      name: 'cancel_wait',
+      description: 'End any wait_for_turn / wait_for_change in progress (they return status "cancelled") and disarm a deadline that has not fired. The autopilot is left alone.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: () => {
+        const had = waiting !== null;
+        waitGeneration++;
+        const open = deadline.current;
+        const disarmed = !!open && open.state === 'open' && open.deadlineAt !== null;
+        if (disarmed) deadline.reset();
+        return { cancelledWait: had, deadlineDisarmed: disarmed };
+      },
+    },
+    {
+      name: 'inspect_table_markup',
+      description:
+        "Diagnostics: what the reader sees in the table's page markup this instant — each seat's class list and name, every timer/countdown-like element with the seat it sits nearest and how full it is, the dealer-chip candidates, and the board grouped by row. For fixing reads (the turn clock, the dealer button) against a live table; not for play.",
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      handler: async () => {
+        if (!stakeTable.isConnected()) throw new ToolError('NOT_CONNECTED', 'Not connected to a table. The user connects on the Browser page.');
+        const raw = await stakeTable.readRaw(getSettings().tableUsername);
+        return {
+          tableId: raw.tableId,
+          seats: raw.seats.map((x, i) => ({ seat: i, name: x.name, classes: x.classes, empty: x.empty, active: x.active, dealer: x.dealer, cards: x.cards.length, faceDown: x.faceDown })),
+          timerCandidates: raw.timerCandidates ?? [],
+          dealerCandidates: raw.dealerCandidates,
+          dealerPoint: raw.dealerPoint,
+          boardRows: (raw.boardRows ?? []).map((r) => r.length),
+          betInput: raw.betInput ? { min: raw.betInput.min !== null ? 'set' : null, max: raw.betInput.max !== null ? 'set' : null, disabled: raw.betInput.disabled } : null,
+          presets: raw.presets.map((b) => ({ label: b.label, disabled: b.disabled })),
+        };
+      },
+    },
+    ...visionTools(),
     {
       name: 'solve',
       description:
@@ -953,6 +1868,7 @@ function tools(): McpTool[] {
           profileId: { type: 'string', description: 'Solve with this profile instead of the live one.' },
           iterations: { type: 'integer', minimum: 1000, maximum: 30000, description: 'Equity samples. Default 6000.' },
           seed: { type: 'integer' },
+          heroStreetBetBB: { type: 'number', minimum: 0, description: "Hero's chips already in front this street, so the answer can be given as both a street total and chips added. Default 0." },
         },
         additionalProperties: false,
       },
@@ -984,6 +1900,19 @@ function tools(): McpTool[] {
           typeof a.villainCalledPreflop === 'boolean' ? a.villainCalledPreflop : street !== 'preflop' && !villainWasAggressor;
         const heroWasAggressor =
           typeof a.heroWasAggressor === 'boolean' ? a.heroWasAggressor : street !== 'preflop' && !villainWasAggressor;
+        const applied: string[] = [];
+        if (typeof a.seats !== 'number') applied.push('seats=6');
+        if (typeof a.villains !== 'number') applied.push('villains=1');
+        if (typeof a.effectiveStackBB !== 'number') applied.push('effectiveStackBB=heroStackBB');
+        if (typeof a.facingPreflopRaise !== 'boolean') applied.push(`facingPreflopRaise=${facingPreflopRaise}`);
+        if (typeof a.villainWasAggressor !== 'boolean') applied.push(`villainWasAggressor=${villainWasAggressor}`);
+        if (typeof a.villainCalledPreflop !== 'boolean') applied.push(`villainCalledPreflop=${villainCalledPreflop}`);
+        if (typeof a.heroWasAggressor !== 'boolean') applied.push(`heroWasAggressor=${heroWasAggressor}`);
+        if (typeof a.villainAggression !== 'number') applied.push(`villainAggression=${toCall > 0 ? 1 : 0}`);
+        if (typeof a.facingThreeBet !== 'boolean') applied.push('facingThreeBet=false');
+        if (typeof a.committedBB !== 'number') applied.push('committedBB=0');
+        if (typeof a.iterations !== 'number') applied.push('iterations=6000');
+        if (typeof a.seed !== 'number') applied.push('seed=1');
         const spot: Spot = {
           hero,
           board,
@@ -1020,11 +1949,25 @@ function tools(): McpTool[] {
         } finally {
           if (profile && profile !== live) applyProfileCharts(live?.charts ?? null);
         }
+        const streetBet = typeof a.heroStreetBetBB === 'number' ? a.heroStreetBetBB : 0;
+        // The engine's sizeBB is chips added for CALL and the stack behind for
+        // ALL-IN, and the street total for BET/RAISE. Both are given here.
+        const additionalBB =
+          d.action === 'CALL' || d.action === 'ALL-IN' ? r2(d.sizeBB) : d.action === 'BET' || d.action === 'RAISE' ? r2(Math.max(0, d.sizeBB - streetBet)) : 0;
+        const totalBB = d.action === 'FOLD' ? null : d.action === 'CHECK' ? r2(streetBet) : d.action === 'CALL' || d.action === 'ALL-IN' ? r2(streetBet + d.sizeBB) : r2(d.sizeBB);
         return {
           profile: profile ? profile.id : `(style: ${s.style})`,
+          profileVersion: profileVersionOf(profile, s),
+          settings: { style: s.style, bluff: s.autopilot.bluff, tuning: profile ? tuningOfProfile(profile) : null, chartOverrides: Object.keys(profile?.charts ?? {}), strategyPack: strategyPackVersion() || null },
+          appliedDefaults: applied,
+          positionUsed: heroPos,
+          seatsUsed: spot.seats,
           street: d.street,
           action: d.action,
           sizeBB: d.sizeBB,
+          totalBB,
+          additionalBB,
+          sizeConvention: 'sizeBB: street total for BET/RAISE, chips added for CALL, stack behind for ALL-IN. totalBB / additionalBB give both for every action.',
           equity: d.equity,
           requiredEquity: d.requiredEquity,
           ev: d.ev,
@@ -1058,6 +2001,7 @@ function tools(): McpTool[] {
           fallback: { type: 'boolean', description: 'false: no deadline, the client’s own clock decides. Default true.' },
           routine: { type: 'boolean', description: 'Default true: the engine plays routine spots at once (preflop chart folds, and pots under askMinPotBB) and you are only woken for the rest; autoPlayed lists what it played. false: every spot is yours.' },
           askMinPotBB: { type: 'number', minimum: 0, description: 'With routine: pots smaller than this go to the engine too. Default 0 (only chart folds).' },
+          leaseToken: { type: 'string', description: 'While a lease is held, without its token the wait only watches: no deadline, no routine play.' },
         },
         additionalProperties: false,
       },
@@ -1071,13 +2015,22 @@ function tools(): McpTool[] {
     {
       name: 'act',
       description:
-        'Press a button at the live table: FOLD, CHECK, CALL, BET, RAISE or ALL-IN. sizeBB is the raise-to total for the street, in big blinds; the app maps it onto the client\'s preset buttons or types it. Opens face-down cards first when the user allows that, and answers the client\'s "are you sure you want to fold" dialog. With next: true it then waits for your following turn and returns its packet, exactly as wait_for_turn would: one call per decision. Needs "allow actions" and a licence. Refuses when it is not the hero\'s turn or the autopilot is running. dryRun shows the plan without clicking.',
+        'Press a button at the live table: FOLD, CHECK, CALL, BET, RAISE or ALL-IN. sizeBB is the raise-to total for the street, in big blinds. sizing chooses how: "auto" (default) clicks a preset within maxDeviationPct (default 20) of sizeBB, else types it; "exact" types it and refuses rather than bet a different amount; "preset" takes the nearest preset. Guard a click to the spot you decided on with expectHandId / expectTurnId (from get_table or wait_for_turn): on a mismatch nothing is clicked and the error is STALE_TURN. idempotencyKey makes a retry safe: the same key returns the first result. The reply says what was planned (sizeBB = plannedToBB, the street total; requestedSizeBB is what you asked for; control = preset / typed / all-in-button / button) and, after a real click, result.status (confirmed / timeout / unknown) with executedToBB read back off the table. Opens face-down cards first when the user allows that, and answers the client\'s "are you sure you want to fold" dialog. With next: true it then waits for your following turn and returns its packet, exactly as wait_for_turn would. Needs "allow actions" and a licence, and the leaseToken when a lease is held. dryRun shows the plan, including any min/max adjustment, without clicking.',
       inputSchema: {
         type: 'object',
         required: ['action'],
         properties: {
           action: { type: 'string', enum: ['FOLD', 'CHECK', 'CALL', 'BET', 'RAISE', 'ALL-IN'] },
           sizeBB: { type: 'number', minimum: 0, description: 'For BET and RAISE: the raise-to amount for the street.' },
+          sizing: { type: 'string', enum: ['auto', 'exact', 'preset'], description: 'How sizeBB is put in. Default auto.' },
+          maxDeviationPct: { type: 'number', minimum: 0, maximum: 1000, description: 'auto/preset: the widest gap between a preset and sizeBB at which the preset is clicked. Default 20 for auto.' },
+          failOnClamp: { type: 'boolean', description: 'Refuse instead of moving a typed amount onto the table minimum or maximum. Default true with sizing exact, else false.' },
+          expectHandId: { type: 'string', description: 'Refuse (STALE_TURN) unless the table is still on this hand.' },
+          expectTurnId: { type: 'string', description: 'Refuse (STALE_TURN) unless this is still the same decision point.' },
+          expectStateHash: { type: 'string', description: 'Refuse (STALE_TURN) unless nothing on the table has changed since that read.' },
+          idempotencyKey: { type: 'string', description: 'Any unique string per intended action. A repeat with the same key returns the original result without clicking.' },
+          confirmMs: { type: 'integer', minimum: 0, maximum: CONFIRM_MAX_MS, description: `How long to watch the table for the action to land. Default ${CONFIRM_DEFAULT_MS}; 0 skips it.` },
+          leaseToken: { type: 'string', description: 'Required while a lease is held (see lease).' },
           dryRun: { type: 'boolean', description: 'Plan only; click nothing.' },
           next: { type: 'boolean', description: 'After acting, wait for the next turn and return its packet. Default false.' },
           timeoutSec: { type: 'number', minimum: 1, maximum: WAIT_MAX_SEC, description: `With next: how long to wait. Default ${WAIT_DEFAULT_SEC}.` },
@@ -1090,31 +2043,18 @@ function tools(): McpTool[] {
       },
       handler: async (a, ctx) => {
         needActions();
-        if (!(await license.isLicensed())) throw new Error('Acting needs an active licence, the same one the autopilot needs.');
-        if (autopilot.isRunning()) throw new Error('The autopilot is running. Stop it first (autopilot stop) — two hands on one mouse is how sessions end.');
+        if (!(await license.isLicensed())) throw new ToolError('NOT_LICENSED', 'Acting needs an active licence, the same one the autopilot needs.');
+        if (autopilot.isRunning()) throw new ToolError('AUTOPILOT_RUNNING', 'The autopilot is running. Stop it first (autopilot stop) — two hands on one mouse is how sessions end.');
+        checkLease(a.leaseToken, 'act');
         const dryRun = a.dryRun === true;
-        // Claim the open spot before anything awaits, so the deadline cannot
-        // fire between the AI deciding and the click.
-        const claimed = dryRun ? null : deadline.claim();
-        let r: ActResult;
-        try {
-          r = await withClickLock(() =>
-            performAct({ action: String(a.action), sizeBB: typeof a.sizeBB === 'number' ? a.sizeBB : 0, dryRun, client: ctx.client, via: 'ai', allInGate: false }),
-          );
-        } catch (err) {
-          const message = (err as Error).message;
-          // Nothing was pressed: hand the spot back to the deadline for
-          // whatever time it had left, so a bad size is not a clock fold.
-          if (claimed) deadline.release(claimed);
-          const cur = deadline.current;
-          if (!claimed && cur && cur.state === 'fallback') {
-            throw new Error(`Too late: ${cur.outcome ?? 'the deadline passed and the engine is playing this spot'}. (${message})`);
-          }
-          throw err;
+        const idem = typeof a.idempotencyKey === 'string' && a.idempotencyKey && !dryRun ? a.idempotencyKey : null;
+        if (idem) {
+          const seen = actResults.get(idem);
+          if (seen) return { ...(await seen.result), replayed: true, idempotencyKey: idem };
         }
-        const { key, ...acted } = r;
-        if (a.next !== true || dryRun) return acted;
-        return { ...acted, next: await waitForTurn(waitOpts(a, ctx.client, key)) };
+        const run = actOnce(a, ctx.client, dryRun);
+        if (idem) rememberAct(idem, run);
+        return run;
       },
     },
     {
@@ -1127,6 +2067,7 @@ function tools(): McpTool[] {
         properties: {
           command: { type: 'string', enum: ['start', 'stop', 'state'] },
           profileId: { type: 'string', description: 'With start: activate this profile before starting.' },
+          leaseToken: { type: 'string', description: 'With start, while a lease is held.' },
         },
         additionalProperties: false,
       },
@@ -1134,9 +2075,13 @@ function tools(): McpTool[] {
         if (a.command === 'state') return stripChips(autopilot.state());
         if (a.command === 'stop') {
           autopilot.stop('Stopped by the AI client.');
-          return stripChips(autopilot.state());
+          // "Stop" means nothing plays: an armed deadline from any client goes too.
+          const disarmed = deadline.current?.state === 'open' && deadline.current.deadlineAt !== null;
+          deadline.reset();
+          return { ...stripChips(autopilot.state()), deadlineDisarmed: disarmed };
         }
         needActions();
+        checkLease(a.leaseToken, 'autopilot start');
         if (typeof a.profileId === 'string') {
           const s = needStrategyEdits();
           if (!allProfiles(s).some((p) => p.id === a.profileId)) throw new Error(`No profile "${a.profileId}".`);
@@ -1463,7 +2408,7 @@ function tools(): McpTool[] {
       handler: (a) => {
         const id = resolveSessionId(a.sessionId);
         const report = summariseSession(readEvents(id));
-        return stripChips({ sessionId: id, ...report, session: { ...report.session, id: report.session.id ?? id } });
+        return stripChips({ ...sessionMeta(id), ...report, session: { ...report.session, id: report.session.id ?? id } });
       },
     },
     {
@@ -1477,19 +2422,26 @@ function tools(): McpTool[] {
           handId: { type: 'integer', description: 'Only records of this hero hand number.' },
           limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Default 100.' },
           sessionId: { type: 'string', description: 'A past session folder name; default the current or most recent session.' },
+          sinceSeq: { type: 'integer', minimum: 0, description: 'Only records with a seq above this: pass lastSeq from the previous call to follow the log.' },
+          requireCurrent: { type: 'boolean', description: 'Fail instead of falling back to an older session when nothing is recording now.' },
         },
         additionalProperties: false,
       },
       handler: (a) => {
         const limit = typeof a.limit === 'number' ? a.limit : 100;
         const kinds = Array.isArray(a.kinds) ? new Set(a.kinds.map(String)) : null;
+        if (a.requireCurrent === true && !recorder.currentSession()) throw new ToolError('NOT_FOUND', 'No session is recording now (recording may be switched off in Settings).');
         const id = resolveSessionId(a.sessionId);
-        const events = readEvents(id).filter((e) => {
+        const since = typeof a.sinceSeq === 'number' ? a.sinceSeq : null;
+        const all = readEvents(id);
+        const events = all.filter((e) => {
+          if (since !== null && !(Number(e.seq) > since)) return false;
           if (kinds && !kinds.has(String(e.kind))) return false;
           if (typeof a.handId === 'number' && e.handId !== a.handId && !(e.kind === 'hand' && e.n === a.handId)) return false;
           return true;
         });
-        return { sessionId: id, total: events.length, events: stripChips(events.slice(-limit)) };
+        const lastSeq = all.reduce((m, e) => (Number.isFinite(Number(e.seq)) ? Math.max(m, Number(e.seq)) : m), since ?? 0);
+        return { ...sessionMeta(id), total: events.length, lastSeq, events: stripChips(events.slice(-limit)) };
       },
     },
     {
@@ -1511,7 +2463,7 @@ function tools(): McpTool[] {
         const limit = typeof a.limit === 'number' ? a.limit : 60;
         const frames = await readFrames(id, limit, typeof a.seqFrom === 'number' ? a.seqFrom : null, typeof a.seqTo === 'number' ? a.seqTo : null);
         return {
-          sessionId: id,
+          ...sessionMeta(id),
           count: frames.length,
           flags: 'e empty · f folded · d dealt in · a on the clock · D dealer · h hero',
           frames: frames.map(frameView),
@@ -1596,7 +2548,125 @@ function tools(): McpTool[] {
         return { path: p, totalChars: body.length };
       },
     },
-  ];
+  ]);
+}
+
+// ── Annotations and output schemas ────────────────────────────────────────
+
+/** Tools that change nothing anywhere. */
+const READ_ONLY = new Set([
+  'get_status', 'get_table', 'wait_for_change', 'solve', 'solve_spot', 'list_profiles', 'get_range', 'simulate', 'replay',
+  'list_sessions', 'session_summary', 'get_session_events', 'get_frames', 'get_hands', 'get_opponents', 'get_runs', 'get_log',
+  'read_notes', 'inspect_table_markup', 'vision_status', 'vision_read',
+]);
+/** Tools that can move money at the table (directly, or by arming something that will). */
+const MONEY = new Set(['act', 'wait_for_turn', 'autopilot', 'vision_play']);
+
+const NUM: JsonSchema = { type: 'number' };
+const NUM_OR_NULL: JsonSchema = { type: ['number', 'null'] };
+const STR_OR_NULL: JsonSchema = { type: ['string', 'null'] };
+const IDS = {
+  tableId: STR_OR_NULL,
+  handId: STR_OR_NULL,
+  handNumber: NUM_OR_NULL,
+  turnId: STR_OR_NULL,
+  seq: NUM_OR_NULL,
+  stateHash: STR_OR_NULL,
+};
+
+const OUTPUT_SCHEMAS: Record<string, McpTool['outputSchema']> = {
+  get_table: {
+    type: 'object',
+    properties: {
+      schemaVersion: NUM,
+      at: NUM,
+      ...IDS,
+      view: { type: 'string', enum: ['table', 'no_table'] },
+      phase: { type: ['string', 'null'], enum: ['between_hands', 'dealing', 'betting', 'showdown', null] },
+      turn: { type: 'string', enum: ['ours', 'theirs', 'unknown', 'no-hand'] },
+      clock: { type: 'object' },
+      board: { type: 'array', items: { type: 'string' } },
+      boards: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      runItTwice: { type: 'boolean' },
+      potBB: NUM,
+      potIncludesStreetBets: { type: 'boolean' },
+      streetBetsBB: NUM,
+      potCollectedBB: NUM,
+      toCallBB: NUM,
+      callAmountBB: NUM,
+      allInCall: { type: 'boolean' },
+      anteBB: NUM,
+      stakeVerified: { type: 'boolean' },
+      buttonSeat: NUM_OR_NULL,
+      sbSeat: NUM_OR_NULL,
+      bbSeat: NUM_OR_NULL,
+      positionSource: { type: ['string', 'null'] },
+      positionsFrozen: { type: 'boolean' },
+      hero: { type: 'object' },
+      seats: { type: 'array', items: { type: 'object' } },
+      handActions: { type: 'array', items: { type: 'object' } },
+      actions: { type: 'array', items: { type: 'object' } },
+      presets: { type: 'array', items: { type: 'string' } },
+      presetOptions: { type: 'array', items: { type: 'object' } },
+      hasBetInput: { type: 'boolean' },
+      warnings: { type: 'array', items: { type: 'string' } },
+      blocking: STR_OR_NULL,
+      unknownCards: NUM,
+    },
+    required: ['schemaVersion', 'turn', 'board', 'potBB', 'toCallBB', 'hero', 'seats', 'actions'],
+  },
+  act: {
+    type: 'object',
+    properties: {
+      ok: { type: 'boolean' },
+      dryRun: { type: 'boolean' },
+      action: { type: 'string' },
+      sizeBB: NUM,
+      requestedSizeBB: NUM_OR_NULL,
+      plannedToBB: NUM_OR_NULL,
+      plannedAdditionalBB: NUM,
+      control: { type: 'string', enum: ['preset', 'typed', 'all-in-button', 'button'] },
+      presetUsed: STR_OR_NULL,
+      exact: { type: ['boolean', 'null'] },
+      adjustment: { type: 'object' },
+      typedBB: NUM,
+      ...IDS,
+      instruction: { type: 'string' },
+      clicked: { type: 'array', items: { type: 'string' } },
+      plan: { type: 'array', items: { type: 'string' } },
+      message: { type: 'string' },
+      result: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['confirmed', 'timeout', 'unknown'] },
+          action: { type: 'string' },
+          executedToBB: NUM_OR_NULL,
+          executedAdditionalBB: NUM_OR_NULL,
+          handId: STR_OR_NULL,
+          turnId: STR_OR_NULL,
+          confirmedAt: NUM_OR_NULL,
+          observed: { type: 'string' },
+        },
+      },
+      foldDialog: { type: 'string' },
+      replayed: { type: 'boolean' },
+      next: { type: 'object' },
+    },
+    required: ['ok', 'dryRun', 'action', 'sizeBB', 'control'],
+  },
+};
+
+function annotate(list: McpTool[]): McpTool[] {
+  return list.map((t) => {
+    const readOnly = READ_ONLY.has(t.name);
+    const annotations: ToolAnnotations = {
+      readOnlyHint: readOnly,
+      destructiveHint: !readOnly && MONEY.has(t.name),
+      idempotentHint: readOnly,
+      openWorldHint: MONEY.has(t.name),
+    };
+    return { ...t, annotations, ...(OUTPUT_SCHEMAS[t.name] ? { outputSchema: OUTPUT_SCHEMAS[t.name] } : {}) };
+  });
 }
 
 function resources(): McpResource[] {

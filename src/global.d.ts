@@ -22,6 +22,8 @@ import type {
   ScreenPoint,
   SessionStats,
 } from '@shared/types';
+import type { SiteProfile } from '@shared/vision/profile';
+import type { VisionAutoDetect, VisionBooks, VisionDetectProgress, VisionReadResult, VisionSelfTeach, VisionStatus, VisionTeachReport, VisionWindow } from '@shared/vision/types';
 
 interface HandContext {
   villains: number;
@@ -47,6 +49,7 @@ declare global {
         openExternal: (url: string) => Promise<IpcResult>;
         openUserData: () => Promise<IpcResult>;
         exportData: () => Promise<IpcResult>;
+        reportProblem: (note?: string) => Promise<IpcResult<{ files: number; bytes: number; sessions: number; screenshots: number }>>;
         previewNewUser: () => Promise<IpcResult>;
       };
       settings: {
@@ -93,6 +96,30 @@ declare global {
         clear: () => Promise<IpcResult>;
         onOne: (cb: (thought: AutopilotThought) => void) => () => void;
         onClear: (cb: () => void) => () => void;
+      };
+      vision: {
+        status: () => Promise<IpcResult<VisionStatus>>;
+        profiles: () => Promise<IpcResult<SiteProfile[]>>;
+        saveProfile: (profile: SiteProfile) => Promise<IpcResult<SiteProfile>>;
+        deleteProfile: (id: string) => Promise<IpcResult<SiteProfile[]>>;
+        windows: () => Promise<IpcResult<VisionWindow[]>>;
+        target: (profileId: string, hwnd?: string | null) => Promise<IpcResult<VisionStatus>>;
+        shot: () => Promise<IpcResult<{ png: string; w: number; h: number; title: string }>>;
+        read: () => Promise<IpcResult<VisionReadResult>>;
+        table: () => Promise<IpcResult<DomTable>>;
+        teach: (regionId: string, answer: string) => Promise<IpcResult<{ ok: boolean; message: string }>>;
+        forget: (profileId: string, what: { character?: string; group?: string; label?: string }) => Promise<IpcResult<number>>;
+        books: (profileId: string) => Promise<IpcResult<VisionBooks>>;
+        problems: (profileId: string) => Promise<IpcResult<{ problems: string[]; hints: string[] }>>;
+        activate: (on: boolean) => Promise<IpcResult<VisionStatus>>;
+        dryRun: (action: string) => Promise<IpcResult<unknown>>;
+        autoDetect: (watchSeconds?: number) => Promise<IpcResult<VisionAutoDetect>>;
+        detectProgress: () => Promise<IpcResult<VisionDetectProgress>>;
+        stopDetect: () => Promise<IpcResult<boolean>>;
+        autoTeach: () => Promise<IpcResult<VisionTeachReport>>;
+        selfTeach: () => Promise<IpcResult<VisionSelfTeach>>;
+        nameCard: (id: string, label: string) => Promise<IpcResult<{ ok: boolean; message: string }>>;
+        dropCards: () => Promise<IpcResult<void>>;
       };
       browser: {
         status: () => Promise<IpcResult<BrowserStatus>>;

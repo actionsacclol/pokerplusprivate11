@@ -103,7 +103,11 @@ test('tools are listed with their schemas and called with validated arguments', 
 
   const thrown = await d.handle(req(11, 'tools/call', { name: 'boom', arguments: {} }));
   assert.equal(thrown.result.isError, true);
-  assert.equal(thrown.result.content[0].text, 'kaboom');
+  // A code a program can branch on, in the text and as structured content.
+  assert.equal(thrown.result.content[0].text, '[INTERNAL] kaboom');
+  assert.equal(thrown.result.structuredContent.error.code, 'INTERNAL');
+  assert.equal(thrown.result.structuredContent.error.message, 'kaboom');
+  assert.equal(thrown.result.structuredContent.error.retryable, false);
 
   const text = await d.handle(req(12, 'tools/call', { name: 'text', arguments: {} }));
   assert.equal(text.result.content[0].text, 'plain');

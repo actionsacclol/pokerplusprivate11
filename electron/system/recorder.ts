@@ -58,6 +58,11 @@ export type RecordKind =
   | 'act'
   | 'cards'
   | 'hand-end'
+  // What the Any Site reader said about its own reads while this session ran —
+  // a warning appearing or clearing, a read that failed, a press it refused.
+  // Mirrored from the site journal (siteJournal.ts) so a hand can be lined up
+  // against the read that priced it. `what` names the event.
+  | 'reader-note'
   // The session limits changed mid-run and settled: what is enforced from
   // here on. session-start carries the limits the run began with.
   | 'limits';
@@ -271,7 +276,7 @@ export function frame(table: DomTable): void {
       (s.empty ? 'e' : '') +
         (s.folded ? 'f' : '') +
         (s.dealtIn ? 'd' : '') +
-        (s.active ? 'a' : '') +
+        (s.active || s.onClock ? 'a' : '') +
         (s.dealer ? 'D' : '') +
         (s.hero ? 'h' : ''),
       s.position,

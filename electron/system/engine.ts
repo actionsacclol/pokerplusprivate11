@@ -213,6 +213,11 @@ function armRecording(): void {
   recorder.start(
     {
       mode: 'assistant',
+      // An advisor session used to say nothing about where it was reading
+      // from, which made one from an unfamiliar site unidentifiable.
+      reader: stakeTable.viaScreen() ? 'screen' : 'page',
+      screenSite: stakeTable.screenSite(),
+      site: stakeTable.connectionState().pageUrl,
       hero: settings.tableUsername,
       style: settings.style,
       tuning: tuningFor(settings),
@@ -262,6 +267,7 @@ export function stop(): void {
   }
   opponents.commit();
   opponents.save();
+  if (recorder.isRecording()) stakeTable.flushReaderStats('stopped listening');
   recorder.stop({ reason: 'stopped listening', handsThisSession }, 'assistant');
   logger.info('[engine] stopped listening');
   pushStatus();

@@ -1,0 +1,29 @@
+WINRATE (cohort = all recorded autopilot hands on sessions whose session-start reports that appVersion; resultBB per hand)
+build 1.8.0                                     5397 hands  66 sess  net   -361.4     -6.7 bb/100 | naive ± 24.6 | clustered-t ± 21.3 | bootstrap [-28.1, 15.6] | sd 9.23 | unresolved
+build 2.5.0                                     2094 hands  19 sess  net   -499.8    -23.9 bb/100 | naive ± 31.2 | clustered-t ± 24.4 | bootstrap [-48.7, -1.2] | sd 7.28 | unresolved
+build 1.8.0, user Alnsolis                      5397 hands  66 sess  net   -361.4     -6.7 bb/100 | naive ± 24.6 | clustered-t ± 21.3 | bootstrap [-27.8, 15.6] | sd 9.23 | unresolved
+build 2.5.0, user iyainaja44                     250 hands   4 sess  net   -162.0    -64.8 bb/100 | naive ±119.6 | clustered-t ± 84.4 | bootstrap [-184.4, -38.5] | sd 9.65 | unresolved
+build 2.5.0, user Alnsolis                      1844 hands  15 sess  net   -337.8    -18.3 bb/100 | naive ± 31.5 | clustered-t ± 26.9 | bootstrap [-44.6, 8.3] | sd 6.90 | unresolved
+1.8.0 + 2.5.0 pooled                            7491 hands  85 sess  net   -861.1    -11.5 bb/100 | naive ± 19.8 | clustered-t ± 16.6 | bootstrap [-28.0, 5.4] | sd 8.73 | unresolved
+
+THREE BUCKETS — rate inside the bucket (per 100 hands OF THAT BUCKET)
+1.8.0 postflop                                  1037 hands  62 sess  net    347.9     33.5 bb/100 | naive ±113.0 | clustered-t ± 99.6 | bootstrap [-70.4, 132.9] | sd 18.56 | unresolved
+1.8.0 pf-chips-in                                336 hands  55 sess  net   -173.8    -51.7 bb/100 | naive ±174.5 | clustered-t ±196.5 | bootstrap [-238.5, 157.5] | sd 16.32 | unresolved
+1.8.0 pf-folded                                 4024 hands  66 sess  net   -535.5    -13.3 bb/100 | naive ±  5.7 | clustered-t ±  6.0 | bootstrap [-18.8, -6.4] | sd 1.84 | RESOLVED -
+2.5.0 postflop                                   391 hands  19 sess  net    125.2     32.0 bb/100 | naive ±144.9 | clustered-t ±148.3 | bootstrap [-105.3, 189.3] | sd 14.62 | unresolved
+2.5.0 pf-chips-in                                154 hands  16 sess  net   -368.0   -239.0 bb/100 | naive ±207.4 | clustered-t ±187.8 | bootstrap [-450.0, -96.3] | sd 13.13 | RESOLVED -
+2.5.0 pf-folded                                 1549 hands  19 sess  net   -257.0    -16.6 bb/100 | naive ±  2.3 | clustered-t ±  2.2 | bootstrap [-19.3, -14.8] | sd 0.46 | RESOLVED -
+pooled postflop                                 1428 hands  81 sess  net    473.1     33.1 bb/100 | naive ± 91.1 | clustered-t ± 81.3 | bootstrap [-50.2, 115.6] | sd 17.56 | unresolved
+pooled pf-chips-in                               490 hands  71 sess  net   -541.8   -110.6 bb/100 | naive ±136.3 | clustered-t ±142.1 | bootstrap [-250.3, 36.9] | sd 15.40 | unresolved
+pooled pf-folded                                5573 hands  85 sess  net   -792.5    -14.2 bb/100 | naive ±  4.2 | clustered-t ±  4.4 | bootstrap [-18.2, -9.4] | sd 1.59 | RESOLVED -
+
+THREE BUCKETS — contribution to the cohort winrate (per 100 hands DEALT; the three rows sum to the cohort rate)
+1.8.0 postflop                                  5397 hands  66 sess  net    347.9      6.4 bb/100 | naive ± 21.7 | clustered-t ± 19.2 | bootstrap [-13.5, 25.6] | sd 8.13 | unresolved
+1.8.0 pf-chips-in                               5397 hands  66 sess  net   -173.8     -3.2 bb/100 | naive ± 10.9 | clustered-t ± 12.0 | bootstrap [-14.4, 10.1] | sd 4.07 | unresolved
+1.8.0 pf-folded                                 5397 hands  66 sess  net   -535.5     -9.9 bb/100 | naive ±  4.3 | clustered-t ±  4.4 | bootstrap [-14.0, -5.0] | sd 1.59 | RESOLVED -
+2.5.0 postflop                                  2094 hands  19 sess  net    125.2      6.0 bb/100 | naive ± 27.0 | clustered-t ± 27.7 | bootstrap [-19.2, 35.0] | sd 6.31 | unresolved
+2.5.0 pf-chips-in                               2094 hands  19 sess  net   -368.0    -17.6 bb/100 | naive ± 15.4 | clustered-t ± 12.4 | bootstrap [-31.9, -7.5] | sd 3.60 | RESOLVED -
+2.5.0 pf-folded                                 2094 hands  19 sess  net   -257.0    -12.3 bb/100 | naive ±  1.7 | clustered-t ±  1.7 | bootstrap [-14.0, -10.7] | sd 0.40 | RESOLVED -
+pooled postflop                                 7491 hands  85 sess  net    473.1      6.3 bb/100 | naive ± 17.4 | clustered-t ± 15.5 | bootstrap [-9.4, 22.1] | sd 7.67 | unresolved
+pooled pf-chips-in                              7491 hands  85 sess  net   -541.8     -7.2 bb/100 | naive ±  8.9 | clustered-t ±  9.2 | bootstrap [-16.1, 2.3] | sd 3.94 | unresolved
+pooled pf-folded                                7491 hands  85 sess  net   -792.5    -10.6 bb/100 | naive ±  3.1 | clustered-t ±  3.2 | bootstrap [-13.5, -7.0] | sd 1.37 | RESOLVED -

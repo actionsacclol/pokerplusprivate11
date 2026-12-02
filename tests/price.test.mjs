@@ -272,3 +272,31 @@ test('the cap makes a big pot proportionally cheaper to win', () => {
   const huge = rakeOf(2000, true) / 2000;
   assert.ok(huge < small, 'once the cap binds the effective rate falls');
 });
+
+// ── A rounded Call label, and the exact chips beside it ──────────────────────
+//
+// "Call2.40K" is the client rounding to ten chips. The button decides there is
+// a call; when the chips on the felt say the same thing to within that
+// rounding, they are the exact price.
+
+test('an abbreviated Call is priced from the chips when they agree with it', () => {
+  const p = readPrice({ buttons: bar('Fold', 'Call2.44K', 'Raise4.88K'), ours: true, maxBet: 2437, heroBet: 0 });
+  assert.equal(p.toCall, 2437);
+  assert.equal(p.source, 'call-button');
+  assert.equal(p.blocking, null);
+});
+
+test('an abbreviated Call stands on its own when the chips disagree or are missing', () => {
+  // Hero is short: the bet is 9,000 but the call is for the 2,400 hero has.
+  const short = readPrice({ buttons: bar('Fold', 'Call2.40K'), ours: true, maxBet: 9000, heroBet: 0 });
+  assert.equal(short.toCall, 2400);
+  // The chips did not read at all.
+  const blind = readPrice({ buttons: bar('Fold', 'Call2K', 'Raise4K'), ours: true, maxBet: 0, heroBet: 0 });
+  assert.equal(blind.toCall, 2000);
+  assert.equal(blind.blocking, null);
+});
+
+test('an exact Call label is never second-guessed by the chips', () => {
+  const p = readPrice({ buttons: bar('Fold', 'Call600', 'Raise1200'), ours: true, maxBet: 610, heroBet: 0 });
+  assert.equal(p.toCall, 600);
+});

@@ -1,0 +1,55 @@
+STAGE C:/Users/Krypt/Desktop/pokerai/research/swarm-2026-12-01/field-stage/post-0918
+cohorts: 2.7.0 | 2.7.1   ("1.8.0 >=09-14" may be 1.9.0 builds reporting a stale version string)
+
+T0 MODES
+  2.7.0          sessions 2, assistant-mode 1 (decisions 5, hand events 0), mcp-act observations 2; non-post acts 337: sinceLastMs set 284 (84.3%), thinkMs set 0
+  2.7.1          sessions 2, assistant-mode 2 (decisions 263, hand events 0), mcp-act observations 261; non-post acts 0: sinceLastMs set 0 (0.0%), thinkMs set 0
+
+T1 BLIND CARRY — fold-only hands grouped by what hero actually POSTED (hand-history), booked hand.resultBB
+  2.7.0          BB post (expect -1.00)   n=    3 mean= -0.67  ==-post  66.7%  ==0    1 (first hand of session: 1)  >0: 0 hands, +0.0bb  | history ledger mean=-1.00
+  2.7.0          SB post (expect -0.50)   n=    3 mean= -0.50  ==-post 100.0%  ==0    0 (first hand of session: 0)  >0: 0 hands, +0.0bb  | history ledger mean=-0.50
+  2.7.0          no post (expect 0.00)    n=   10 mean=  0.00  ==-post 100.0%  ==0   10 (first hand of session: 0)  >0: 0 hands, +0.0bb  | history ledger mean=0.00
+
+T1b LEDGER AGREEMENT — autopilot hand.resultBB vs hand-history hero deltaBB (hands with a decision)
+  2.7.0          n=   22 agree(<=0.05bb) 81.8%  mean |diff| 0.89bb  |diff|>5bb: 1
+
+T2 POSITION LOCK — frames.jsonl, per hand: does any occupied seat carry more than one position label while cards are out?
+  2.7.0          hands 23 (1166 in-hand frames): a seat changed label in 9 hands (39.1%), hero's own label in 8; seat-hand pairs 202, rotated 72; dealer flag on >1 seat in 8 hands; decision.position changed inside an engine hand: 0/23
+         2026-09-30T18-29-08 H2 seat 3|CrownedSon: UTG -> UTG1 -> UTG2
+         2026-09-30T18-29-08 H3 seat 0|MidDayMayham: LJ -> HJ -> UTG2
+         2026-09-30T18-29-08 H3 seat 1|RaceBannon: HJ -> CO -> LJ
+         2026-09-30T18-29-08 H3 seat 2|flippedpro: BTN -> SB -> CO
+
+T3 TOP-UPS / BUILDER RULES
+  2.7.0          rebuy events 0 []  history hands 23, hand-ends 23, with matchedPotBB 23, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 0;  FOLD after river CALL 0
+  2.7.1          rebuy events 0 []  history hands 0, hand-ends 0, with matchedPotBB 0, with fundedBB>0 0, matched>pot 0;  act after ALL-IN by same seat 0;  FOLD after river CALL 0
+
+T4 LIVE VILLAINS in re-raised pots — hero opened, then decides again preflop
+  2.7.0          n=1 mean recorded villains 1.00 vs 1.00 un-folded by history; recorded > history 0 (0.0%), equal 100.0%
+         1 rec / 1 hist: 1
+         AA/KK: 
+
+T5 OVER-COVERING PRICE — acted decisions with toCallBB > hero stack; which price does requiredEquity match?
+  2.7.0          facing-bet decisions 24, toCall > stack 0 (FOLD 0); requiredEquity matches the CAPPED price 0, the UNCAPPED price 0, indistinguishable/other 0
+
+T6 PRESET SIZING — logged played.exactBB vs hero's observed act.toBB; "off" = beyond max(0.6bb, 10%)
+  2.7.0          postflop BET pot-%     clicks    5, matched    5, ok    5 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.00
+  2.7.0          preflop RAISE N-BB     clicks    5, matched    2, ok    2 (100.0%), logged LESS than observed 0, logged MORE 0, median rel diff 0.00
+
+T7 BOARD PAIR LABELLED AS HERO'S — all postflop decisions; hero has no pocket pair and pairs no board card, yet the label claims a made pair+
+  2.7.0          postflop decisions 12, paired boards 8, paired board & hero pairs nothing 6, mislabelled 0 (0.0% of those)
+         e.g. QhAd on 2s3c2d -> "A high on a paired board"
+         e.g. QhAd on 2s3c2d7h -> "A high on a paired board"
+         e.g. 9hAs on 2cKcKs -> "A high on a paired board"
+  2.7.1          postflop decisions 135, paired boards 57, paired board & hero pairs nothing 42, mislabelled 0 (0.0% of those)
+         e.g. Kc3c on Ac7dJdAd8h -> "K high on a paired board"
+         e.g. Ad2d on QsQd5d -> "A high on a paired board + nut flush draw"
+         e.g. Ad2d on QsQd5d -> "A high on a paired board + nut flush draw"
+
+T8 FAILED BLIND READ
+  2.7.0          sessions 2 (with hands 1); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 0; stops 1: "could not read the blinds" 0, "stake changed" 0
+  2.7.1          sessions 2 (with hands 0); chipsPerBB==1 with hands: 0 sessions / 0 hands; blinds null with hands: 0; stops 0: "could not read the blinds" 0, "stake changed" 0
+
+T9 STOP-LOSS / LIMITS
+  2.7.0          limits events 0; stop-loss/stop-win stops 0
+  2.7.1          limits events 0; stop-loss/stop-win stops 0

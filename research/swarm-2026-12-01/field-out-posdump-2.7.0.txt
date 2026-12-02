@@ -1,0 +1,400 @@
+
+=== H1 start seq 5 at 1790818152573, end seq 66; hand-start roster: 0:MidDay=CO 1:RaceBa=BTN(D) 2:flippe=BB 3:Crowne=LJ 4:sharkg=HJ 5:BitRod=SB 6:MommaD=UTG 7:Cutter=UTG2 8:dillpi=UTG1
+  seq     2 dt= -2573 st=no-hand  b=0 p=  3.5 | 0:-~ 1:-~ 2:SB 3:-~ 4:-~ 5:BTN* 6:BB 7:-~ 8:-~
+  seq     4 dt=     0 st=unknown  b=0 p=  3.5 | 0:CO 1:BTN* 2:BBc 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1
+  seq    10 dt=  1900 st=unknown  b=0 p=  5.5 | 0:CO 1:BTN* 2:BBc 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2f 8:UTG1
+  seq    17 dt=  5183 st=unknown  b=0 p=  7.5 | 0:COf 1:BTN* 2:BBc 3:LJ 4:HJf 5:SB 6:UTG 7:UTG2f 8:UTG1
+  seq    21 dt=  6595 st=unknown  b=0 p=  7.5 | 0:COf 1:BTN*f 2:BBc 3:LJ 4:HJf 5:SB 6:UTG 7:UTG2f 8:UTG1
+  seq    23 dt=  7431 st=ours     b=0 p=  7.5 | 0:COf 1:BTN*f 2:BBc 3:LJ 4:HJf 5:SBf 6:UTG 7:UTG2f 8:UTG1
+  seq    27 dt=  9366 st=unknown  b=0 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTG 7:UTG2f 8:UTG1
+  seq    31 dt= 10877 st=unknown  b=3 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTG 7:UTG2f 8:UTG1
+  seq    44 dt= 20814 st=unknown  b=4 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTG 7:UTG2f 8:UTG1
+  seq    48 dt= 24526 st=unknown  b=5 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTG 7:UTG2f 8:UTG1
+  seq    58 dt= 29781 st=unknown  b=5 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTG 7:-~ 8:UTG1
+  seq    59 dt= 31469 st=unknown  b=5 p=  7.5 | 0:COf 1:BTN*f 2:BBfc 3:LJ 4:HJf 5:SBf 6:UTGc 7:-~ 8:UTG1
+  seq    61 dt= 32925 st=unknown  b=5 p=  7.5 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJf 5:SBf 6:UTGc 7:-~ 8:UTG1f
+  seq    65 dt= 36362 st=no-hand  b=0 p=    0 | 0:HJ 1:CO 2:SB 3:UTG1 4:LJ 5:BTN* 6:BB 7:-~ 8:UTG
+  seq    67 dt= 37381 st=no-hand  b=0 p=  0.5 | 0:LJ 1:HJ 2:BTN* 3:UTG 4:UTG1 5:CO 6:SB 7:-~ 8:BB
+  seq    68 dt= 38139 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BTN* 3:-~ 4:-~ 5:-~ 6:BB 7:-~ 8:-~
+
+=== H2 start seq 75 at 1790818195003, end seq 137; hand-start roster: 0:MidDay=HJ 1:RaceBa=CO 2:flippe=SB 3:Crowne=UTG 4:sharkg=LJ 5:BitRod=BTN(D) 6:MommaD=BB
+  seq    70 dt= -2339 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BTN* 3:-~ 4:-~ 5:-~ 6:BB 7:-~ 8:-~
+  seq    74 dt=     0 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG 4:LJ 5:BTN* 6:BB 7:-~ 8:-f~
+  seq    78 dt=   838 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG 4:LJ 5:BTN* 6:BB 7:-~ 8:-~
+  seq    81 dt=  3981 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTGf 4:LJ 5:BTN* 6:BB 7:-~ 8:-~
+  seq    85 dt=  7464 st=unknown  b=0 p=  1.5 | 0:HJf 1:CO 2:SBc 3:UTGf 4:LJf 5:BTN* 6:BB 7:-~ 8:-~
+  seq    97 dt= 18232 st=unknown  b=0 p=  1.5 | 0:HJf 1:COf 2:SBc 3:UTGf 4:LJf 5:BTN* 6:BB 7:-~ 8:-~
+  seq   101 dt= 20864 st=ours     b=0 p=  4.5 | 0:HJf 1:COf 2:SBc 3:UTGf 4:LJf 5:BTN* 6:BB 7:-~ 8:-~
+  seq   105 dt= 22606 st=unknown  b=0 p=  4.5 | 0:HJf 1:COf 2:SBfc 3:UTGf 4:LJf 5:BTN* 6:BB 7:-~ 8:-~
+  seq   108 dt= 24493 st=unknown  b=0 p=  6.5 | 0:HJf 1:COf 2:SBfc 3:UTG1f 4:LJf 5:BTN* 6:BB 7:-~ 8:UTGf
+  seq   109 dt= 26074 st=unknown  b=3 p=  6.5 | 0:HJf 1:COf 2:SBfc 3:UTG1f 4:LJf 5:BTN* 6:BB 7:-~ 8:UTGf
+  seq   118 dt= 33058 st=unknown  b=4 p= 13.1 | 0:HJf 1:COf 2:SBfc 3:UTG1f 4:LJf 5:BTN* 6:BB 7:-~ 8:UTGf
+  seq   126 dt= 38509 st=unknown  b=4 p= 19.7 | 0:HJf 1:COf 2:SBfc 3:UTG1f 4:LJf 5:BTN* 6:BBf 7:-~ 8:UTGf
+  seq   128 dt= 39158 st=unknown  b=4 p= 13.1 | 0:HJf 1:COf 2:SBc 3:UTG1f 4:LJf 5:BTN* 6:BBf 7:-~ 8:UTGf
+  seq   135 dt= 47620 st=no-hand  b=4 p= 13.1 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq   136 dt= 48605 st=no-hand  b=0 p=    0 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   138 dt= 49536 st=no-hand  b=0 p=  0.5 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+
+=== H3 start seq 149 at 1790818254864, end seq 238; hand-start roster: 0:MidDay=LJ 1:RaceBa=HJ 2:flippe=BTN(D) 3:Crowne=UTG1 4:sharkg=UTG2 5:BitRod=CO 6:MommaD=SB 7:calbar=UTG 8:dillpi=BB
+  seq   147 dt= -1797 st=no-hand  b=0 p=  2.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:BTN* 7:BB 8:SB
+  seq   148 dt=     0 st=unknown  b=0 p=  2.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   166 dt= 11421 st=unknown  b=0 p=  2.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1f 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   168 dt= 12137 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJ 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   173 dt= 15019 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   179 dt= 19020 st=ours     b=0 p=  8.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   182 dt= 20525 st=unknown  b=0 p=  8.5 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   187 dt= 22853 st=unknown  b=0 p=   14 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BBf
+  seq   190 dt= 24544 st=unknown  b=0 p=   14 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTGf 8:BBf
+  seq   192 dt= 25415 st=unknown  b=3 p=   14 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTGf 8:BBf
+  seq   204 dt= 33448 st=unknown  b=4 p= 23.2 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTGf 8:BBf
+  seq   211 dt= 39108 st=unknown  b=5 p= 23.2 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTGf 8:BBf
+  seq   222 dt= 48737 st=unknown  b=5 p= 30.9 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:CO 6:SBf 7:UTGf 8:BBf
+  seq   227 dt= 53313 st=no-hand  b=5 p= 23.2 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq   228 dt= 54499 st=no-hand  b=0 p=  0.5 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq   229 dt= 55538 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+  seq   237 dt= 62938 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+
+=== H4 start seq 239 at 1790818317802, end seq 288; hand-start roster: 0:MidDay=UTG2 1:RaceBa=LJ 2:flippe=CO 3:Crowne=UTG 4:sharkg=UTG1 5:BitRod=HJ 6:MommaD=BTN(D) 7:calbar=BB 8:dillpi=SB
+  seq   235 dt= -2587 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+  seq   237 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   246 dt=  5071 st=unknown  b=0 p=  4.5 | 0:UTG2f 1:LJ 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   248 dt=  5861 st=unknown  b=0 p=  4.5 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   250 dt=  6463 st=ours     b=0 p=  4.5 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BB 8:SB
+  seq   254 dt=  8269 st=unknown  b=0 p=  4.5 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BB 8:SB
+  seq   258 dt= 10751 st=unknown  b=0 p=  7.5 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BB 8:SBf
+  seq   260 dt= 11905 st=unknown  b=0 p=  7.5 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq   262 dt= 12912 st=unknown  b=3 p=  7.5 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq   269 dt= 18204 st=unknown  b=4 p= 15.1 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq   275 dt= 22842 st=unknown  b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq   281 dt= 28123 st=unknown  b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COfc 3:UTGf 4:UTG1c 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq   283 dt= 30593 st=unknown  b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1c 5:HJf 6:BTN*f 7:BBf 8:SBf
+  seq   287 dt= 32828 st=no-hand  b=0 p=    0 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   289 dt= 34032 st=no-hand  b=0 p=  0.5 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+
+=== H5 start seq 300 at 1790818360298, end seq 378; hand-start roster: 1:RaceBa=UTG1 2:flippe=HJ 3:Crowne=BB 4:sharkg=UTG 5:BitRod=LJ 6:MommaD=CO 7:calbar=SB 8:dillpi=BTN(D)
+  seq   297 dt= -2480 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BB 4:-~ 5:-~ 6:-~ 7:BTN* 8:-~
+  seq   299 dt=    -1 st=unknown  b=0 p=  1.5 | 0:-~ 1:UTG1 2:HJc 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq   304 dt=  1654 st=unknown  b=0 p=  1.5 | 0:-~ 1:UTG1 2:HJc 3:BB 4:UTGf 5:LJ 6:CO 7:SB 8:BTN*
+  seq   307 dt=  3090 st=unknown  b=0 p=  1.5 | 0:-~ 1:UTG1f 2:HJc 3:BB 4:UTGf 5:LJ 6:CO 7:SB 8:BTN*
+  seq   312 dt=  6953 st=ours     b=0 p=  1.5 | 0:-~ 1:UTG1f 2:HJc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*
+  seq   316 dt=  8792 st=unknown  b=0 p=  1.5 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*
+  seq   320 dt= 12085 st=unknown  b=0 p=    2 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:COf 7:SB 8:BTN*f
+  seq   330 dt= 19246 st=unknown  b=1 p=    2 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:COf 7:SB 8:BTN*f
+  seq   332 dt= 20346 st=unknown  b=3 p=    2 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:COf 7:SB 8:BTN*f
+  seq   342 dt= 29071 st=unknown  b=4 p=    2 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:COf 7:SB 8:BTN*f
+  seq   358 dt= 44500 st=unknown  b=5 p=    2 | 0:-~ 1:UTG1f 2:HJfc 3:BB 4:UTGf 5:LJf 6:COf 7:SB 8:BTN*f
+  seq   373 dt= 55747 st=unknown  b=5 p=    2 | 0:-~ 1:UTG1f 2:HJc 3:BBf 4:UTGf 5:LJf 6:COf 7:SBc 8:BTN*f
+  seq   377 dt= 58427 st=no-hand  b=0 p=    0 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq   379 dt= 59090 st=no-hand  b=0 p=    0 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq   380 dt= 60192 st=no-hand  b=0 p=  0.5 | 0:BB 1:UTG 2:UTG2 3:BTN* 4:SB 5:UTG1 6:LJ 7:CO 8:HJ
+
+=== H6 start seq 389 at 1790818426763, end seq 445; hand-start roster: 0:MidDay=UTG 1:RaceBa=UTG1 2:flippe=HJ 3:Crowne=SB 4:sharkg=BB 5:BitRod=LJ 7:calbar=BTN(D) 8:dillpi=CO
+  seq   386 dt= -2263 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BTN* 4:BB 5:-~ 6:-~ 7:-~ 8:-~
+  seq   388 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG 1:UTG1 2:HJc 3:SB 4:BB 5:LJ 6:-~ 7:BTN* 8:CO
+  seq   393 dt=  1944 st=unknown  b=0 p=  1.5 | 0:UTGf 1:UTG1 2:HJc 3:SB 4:BB 5:LJ 6:-~ 7:BTN* 8:CO
+  seq   396 dt=  3858 st=unknown  b=0 p=  1.5 | 0:UTGf 1:UTG1f 2:HJc 3:SB 4:BB 5:LJ 6:-~ 7:BTN* 8:CO
+  seq   399 dt=  6342 st=ours     b=0 p=  1.5 | 0:UTGf 1:UTG1f 2:HJc 3:SB 4:BB 5:LJf 6:-~ 7:BTN* 8:CO
+  seq   403 dt=  8248 st=unknown  b=0 p=  1.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SB 4:BB 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   408 dt= 10104 st=unknown  b=0 p=  2.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SBf 4:BB 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   413 dt= 13518 st=unknown  b=3 p=  2.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SBf 4:BB 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   420 dt= 17944 st=unknown  b=4 p=  2.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SBf 4:BB 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   432 dt= 31051 st=unknown  b=5 p=  2.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SBf 4:BB 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   439 dt= 35837 st=unknown  b=5 p=  2.5 | 0:UTGf 1:UTG1f 2:HJfc 3:SBf 4:BBc 5:LJf 6:-~ 7:BTN* 8:COf
+  seq   441 dt= 36997 st=unknown  b=5 p=  2.5 | 0:UTGf 1:UTG1f 2:HJc 3:SBf 4:BBc 5:LJf 6:-~ 7:BTN*c 8:COf
+  seq   444 dt= 39315 st=no-hand  b=0 p=    0 | 0:BB 1:UTG 2:LJ 3:BTN* 4:SB 5:UTG1 6:-~ 7:CO 8:HJ
+  seq   446 dt= 40024 st=no-hand  b=0 p=  0.5 | 0:SB 1:BB 2:UTG1 3:CO 4:BTN* 5:UTG 6:-~ 7:HJ 8:LJ
+  seq   447 dt= 41048 st=no-hand  b=0 p=  1.5 | 0:BB 1:-~ 2:-~ 3:-~ 4:BTN* 5:-~ 6:-~ 7:-~ 8:-~
+
+=== H7 start seq 457 at 1790818475093, end seq 505; hand-start roster: 0:MidDay=BB 1:RaceBa=UTG 2:flippe=LJ 3:Crowne=BTN(D) 4:sharkg=SB 5:BitRod=UTG1 7:calbar=CO 8:dillpi=HJ
+  seq   454 dt= -2620 st=no-hand  b=0 p=  1.5 | 0:BB 1:-~ 2:-~ 3:-~ 4:BTN* 5:-~ 6:-~ 7:-~ 8:-~
+  seq   456 dt=     0 st=unknown  b=0 p=  1.5 | 0:BB 1:UTG 2:LJc 3:BTN* 4:SB 5:UTG1 6:-~ 7:CO 8:HJ
+  seq   461 dt=  2593 st=ours     b=0 p=  1.5 | 0:BB 1:UTGf 2:LJc 3:BTN* 4:SB 5:UTG1f 6:-~ 7:CO 8:HJ
+  seq   466 dt=  4447 st=unknown  b=0 p=  1.5 | 0:BB 1:UTGf 2:LJfc 3:BTN* 4:SB 5:UTG1f 6:-~ 7:CO 8:HJ
+  seq   473 dt= 10422 st=unknown  b=0 p=  4.5 | 0:BB 1:UTGf 2:LJfc 3:BTN* 4:SB 5:UTG1f 6:-~ 7:COf 8:HJ
+  seq   483 dt= 18005 st=unknown  b=0 p=  4.5 | 0:BB 1:UTGf 2:LJfc 3:BTN*f 4:SB 5:UTG1f 6:-~ 7:COf 8:HJ
+  seq   493 dt= 27176 st=unknown  b=0 p=  4.5 | 0:BBf 1:UTGf 2:LJfc 3:BTN*f 4:SBf 5:UTG1f 6:-~ 7:COf 8:HJ
+  seq   496 dt= 28365 st=unknown  b=0 p=  2.5 | 0:BBf 1:UTGf 2:LJc 3:BTN*f 4:SBf 5:UTG1f 6:-~ 7:COf 8:HJ
+  seq   503 dt= 34931 st=unknown  b=0 p=  2.5 | 0:BBf 1:UTGf 2:LJfc 3:BTN*f 4:SBf 5:UTG1f 6:-~ 7:COf 8:HJ
+  seq   504 dt= 35864 st=no-hand  b=0 p=    0 | 0:BB 1:UTG 2:LJ 3:BTN* 4:SB 5:UTG1 6:-~ 7:CO 8:HJ
+  seq   506 dt= 36497 st=no-hand  b=0 p=    0 | 0:SB 1:BB 2:UTG1 3:CO 4:BTN* 5:UTG 6:-~ 7:HJ 8:LJ
+  seq   507 dt= 37210 st=no-hand  b=0 p=  0.5 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:-~ 7:LJ 8:UTG1
+  seq   508 dt= 38171 st=no-hand  b=0 p=  1.5 | 0:BTN* 1:BB 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:-~ 8:-~
+
+=== H8 start seq 516 at 1790818520950, end seq 609; hand-start roster: 0:MidDay=SB 1:RaceBa=BB 2:flippe=UTG 3:Crowne=CO 4:sharkg=BTN(D) 7:calbar=HJ 8:dillpi=LJ
+  seq   515 dt=     0 st=unknown  b=0 p=    4 | 0:SB 1:BB 2:UTGc 3:CO 4:BTN* 5:-~ 6:-~ 7:HJ 8:LJ
+  seq   528 dt=  9267 st=unknown  b=0 p=  6.5 | 0:SB 1:BB 2:UTGc 3:CO 4:BTN* 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   531 dt= 10458 st=unknown  b=0 p=  6.5 | 0:SB 1:BB 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   539 dt= 14309 st=unknown  b=1 p=  8.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   541 dt= 15390 st=unknown  b=3 p=  8.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   544 dt= 17611 st=ours     b=3 p=  8.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   549 dt= 20072 st=unknown  b=3 p=  8.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   556 dt= 26605 st=unknown  b=4 p=  8.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   560 dt= 30190 st=ours     b=4 p=  9.5 | 0:SB 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   566 dt= 33005 st=unknown  b=4 p=  9.5 | 0:SB 1:BBf 2:UTGfc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   579 dt= 44033 st=unknown  b=5 p= 26.3 | 0:SB 1:BBf 2:UTGfc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   589 dt= 52397 st=unknown  b=5 p= 52.6 | 0:SBf 1:BBf 2:UTGfc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   591 dt= 54709 st=unknown  b=5 p= 26.3 | 0:SBf 1:BBf 2:UTGc 3:COf 4:BTN*f 5:-~ 6:-~ 7:HJ 8:LJf
+  seq   593 dt= 57171 st=no-hand  b=5 p= 26.3 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq   594 dt= 58270 st=no-hand  b=0 p=  0.5 | 0:CO 1:BTN* 2:BB 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1
+  seq   596 dt= 59868 st=no-hand  b=0 p=  1.5 | 0:-~ 1:BTN* 2:-~ 3:-~ 4:-~ 5:BB 6:-~ 7:-~ 8:-~
+  seq   597 dt= 60860 st=no-hand  b=0 p=  2.5 | 0:-~ 1:BTN* 2:-~ 3:-~ 4:-~ 5:SB 6:BB 7:-~ 8:-~
+  seq   608 dt= 70401 st=unknown  b=0 p=  5.5 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+
+=== H9 start seq 610 at 1790818591351, end seq 722; hand-start roster: 0:MidDay=BTN(D) 1:RaceBa=SB 2:flippe=UTG 3:Crowne=HJ 4:sharkg=CO 5:BitRod=BB 6:Stclai=UTG1 7:calbar=LJ 8:dillpi=UTG2
+  seq   608 dt=     0 st=unknown  b=0 p=  5.5 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+  seq   656 dt= 41476 st=unknown  b=0 p=  5.5 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2
+  seq   662 dt= 45985 st=unknown  b=0 p=  5.5 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq   677 dt= 58447 st=unknown  b=0 p=  8.5 | 0:BTN* 1:SB 2:UTGc 3:HJf 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq   679 dt= 59361 st=unknown  b=0 p= 11.5 | 0:BTN*f 1:SB 2:UTGc 3:HJf 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq   683 dt= 61201 st=unknown  b=0 p= 11.5 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq   685 dt= 61852 st=unknown  b=2 p= 11.5 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:CO 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq   687 dt= 62795 st=ours     b=3 p= 11.5 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:CO 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq   691 dt= 66585 st=unknown  b=3 p= 15.3 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:CO 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq   701 dt= 73884 st=unknown  b=4 p= 19.1 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq   704 dt= 74499 st=ours     b=4 p= 19.1 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq   707 dt= 79677 st=unknown  b=4 p= 25.4 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:-~ 7:LJ 8:UTG1f
+  seq   710 dt= 81270 st=unknown  b=4 p= 19.1 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:-~ 7:LJf 8:UTG1f
+  seq   712 dt= 82696 st=unknown  b=4 p= 19.1 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:-~ 7:LJ 8:UTG1
+  seq   720 dt= 89107 st=no-hand  b=4 p= 19.1 | 0:LJ 1:HJ 2:BTN* 3:UTG 4:UTG1 5:CO 6:-~ 7:BB 8:SB
+  seq   721 dt= 89940 st=no-hand  b=0 p=    0 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:-~ 7:LJ 8:UTG1
+  seq   723 dt= 90724 st=no-hand  b=0 p=    0 | 0:CO 1:BTN* 2:BB 3:LJ 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   724 dt= 91846 st=no-hand  b=0 p=  1.5 | 0:HJ 1:CO 2:SB 3:UTG1 4:LJ 5:BTN* 6:-~ 7:UTG 8:BB
+
+=== H10 start seq 733 at 1790818690938, end seq 839; hand-start roster: 0:MidDay=CO 1:RaceBa=BTN(D) 2:flippe=BB 3:Crowne=LJ 4:sharkg=HJ 5:BitRod=SB 7:calbar=UTG1 8:dillpi=UTG
+  seq   730 dt= -2350 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BB 3:-~ 4:-~ 5:BTN* 6:-~ 7:-~ 8:-~
+  seq   732 dt=     0 st=unknown  b=0 p=  1.5 | 0:CO 1:BTN* 2:BBc 3:LJ 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   747 dt= 10678 st=unknown  b=0 p=  6.5 | 0:CO 1:BTN* 2:BBc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   751 dt= 13391 st=unknown  b=0 p= 10.5 | 0:COf 1:BTN* 2:BBc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   755 dt= 15944 st=unknown  b=0 p=   14 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   758 dt= 16601 st=ours     b=0 p=   14 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   762 dt= 18333 st=unknown  b=0 p=   14 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   769 dt= 22939 st=unknown  b=3 p=   17 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   791 dt= 40434 st=unknown  b=4 p=   17 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTG
+  seq   804 dt= 48719 st=unknown  b=4 p= 25.5 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJ 5:SB 6:-~ 7:UTG1 8:UTGf
+  seq   821 dt= 62018 st=unknown  b=4 p= 55.5 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJf 5:SB 6:-~ 7:UTG1 8:UTGf
+  seq   828 dt= 66398 st=unknown  b=4 p=   77 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJf 5:SB 6:-~ 7:UTG1f 8:UTGf
+  seq   830 dt= 67140 st=unknown  b=4 p=   77 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJf 5:SB 6:-~ 7:UTG1f 8:UTGf
+  seq   837 dt= 75350 st=no-hand  b=0 p=   77 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq   840 dt= 77655 st=no-hand  b=0 p=  0.5 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   841 dt= 78442 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BTN* 3:-~ 4:-~ 5:-~ 6:BB 7:-~ 8:-~
+
+=== H11 start seq 849 at 1790818777204, end seq 907; hand-start roster: 0:MidDay=HJ 1:RaceBa=CO 2:flippe=SB 3:Crowne=UTG2 4:sharkg=LJ 5:BitRod=BTN(D) 6:danhud=BB 7:calbar=UTG1 8:dillpi=UTG
+  seq   847 dt= -2183 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BTN* 3:-~ 4:-~ 5:-~ 6:BB 7:-~ 8:-~
+  seq   848 dt=     0 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq   852 dt=  1112 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTGf
+  seq   858 dt=  4911 st=unknown  b=0 p=  4.5 | 0:HJ 1:CO 2:SBc 3:UTG2f 4:LJf 5:BTN* 6:BB 7:UTG1 8:UTGf
+  seq   862 dt=  6617 st=unknown  b=0 p=  4.5 | 0:HJf 1:CO 2:SBc 3:UTG2f 4:LJf 5:BTN* 6:BB 7:UTG1 8:UTGf
+  seq   870 dt= 13032 st=ours     b=0 p=  7.5 | 0:HJf 1:CO 2:SBc 3:UTG2f 4:LJf 5:BTN*f 6:BB 7:UTG1 8:UTGf
+  seq   874 dt= 15660 st=unknown  b=0 p=  7.5 | 0:HJf 1:CO 2:SBfc 3:UTG2f 4:LJf 5:BTN*f 6:BB 7:UTG1 8:UTGf
+  seq   877 dt= 17671 st=unknown  b=2 p=  9.5 | 0:HJf 1:CO 2:SBfc 3:UTG2f 4:LJf 5:BTN*f 6:BB 7:UTG1 8:UTGf
+  seq   878 dt= 18614 st=unknown  b=3 p=  9.5 | 0:HJf 1:CO 2:SBfc 3:UTG2f 4:LJf 5:BTN*f 6:BB 7:UTG1 8:UTGf
+  seq   891 dt= 29035 st=unknown  b=3 p= 14.3 | 0:HJf 1:COf 2:SBfc 3:UTG2f 4:LJf 5:BTN*f 6:BB 7:UTG1 8:UTGf
+  seq   897 dt= 33685 st=unknown  b=3 p=  9.5 | 0:HJf 1:COf 2:SBc 3:UTG2f 4:LJf 5:BTN*f 6:BBf 7:UTG1 8:UTGf
+  seq   905 dt= 41163 st=no-hand  b=3 p=  9.5 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq   906 dt= 42291 st=no-hand  b=0 p=    0 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq   908 dt= 43172 st=no-hand  b=0 p=  0.5 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   909 dt= 44401 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:BTN* 7:-~ 8:BB
+
+=== H12 start seq 919 at 1790818830598, end seq 995; hand-start roster: 0:MidDay=LJ 1:RaceBa=HJ 2:flippe=BTN(D) 3:Crowne=UTG1 4:sharkg=UTG2 5:BitRod=CO 6:danhud=SB 7:calbar=UTG 8:dillpi=BB
+  seq   917 dt= -1443 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:BTN* 7:-~ 8:BB
+  seq   918 dt=     0 st=unknown  b=0 p=  1.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   924 dt=  2164 st=unknown  b=0 p=  2.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1f 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   926 dt=  3247 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJ 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   929 dt=  4002 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq   931 dt=  5737 st=ours     b=0 p=  2.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq   935 dt=  7315 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq   942 dt= 11194 st=unknown  b=3 p=    3 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq   948 dt= 16449 st=unknown  b=4 p=    3 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq   968 dt= 33397 st=unknown  b=4 p=    6 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BBf
+  seq   970 dt= 34570 st=unknown  b=5 p=    6 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BBf
+  seq   989 dt= 48672 st=unknown  b=5 p= 10.5 | 0:LJf 1:HJf 2:BTN*fc 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BBf
+  seq   991 dt= 51524 st=unknown  b=5 p=    6 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BBf
+  seq   993 dt= 53692 st=no-hand  b=5 p=    6 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq   994 dt= 54445 st=no-hand  b=0 p=    0 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq   996 dt= 55098 st=no-hand  b=0 p=    0 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq   997 dt= 55946 st=no-hand  b=0 p=  0.5 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq   998 dt= 56612 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+
+=== H13 start seq 1008 at 1790818895437, end seq 1133; hand-start roster: 0:MidDay=UTG2 1:RaceBa=LJ 2:flippe=CO 3:Crowne=UTG 4:sharkg=UTG1 5:BitRod=HJ 6:danhud=BTN(D) 7:calbar=BB 8:dillpi=SB
+  seq  1005 dt= -2332 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+  seq  1007 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1012 dt=  1948 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1016 dt=  4199 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1f 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1025 dt= 10470 st=unknown  b=0 p=  2.5 | 0:UTG2 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1028 dt= 11242 st=ours     b=0 p=  2.5 | 0:UTG2 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1031 dt= 13355 st=unknown  b=0 p=  2.5 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1042 dt= 21341 st=unknown  b=3 p=    4 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1063 dt= 38677 st=unknown  b=4 p=    4 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1095 dt= 63174 st=unknown  b=4 p=  5.3 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SBf
+  seq  1107 dt= 71771 st=unknown  b=5 p=  7.9 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SBf
+  seq  1123 dt= 85016 st=unknown  b=5 p= 15.9 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BBf 8:SBf
+  seq  1125 dt= 85995 st=unknown  b=5 p= 15.9 | 0:UTG2 1:LJf 2:COfc 3:UTGf 4:UTG1f 5:HJf 6:BTN*c 7:BBf 8:SBf
+  seq  1127 dt= 87887 st=unknown  b=5 p= 15.9 | 0:UTG2c 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*c 7:BBf 8:SBf
+  seq  1132 dt= 90556 st=no-hand  b=0 p=    0 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1134 dt= 91529 st=no-hand  b=0 p=  0.5 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1135 dt= 92922 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BB 4:-~ 5:-~ 6:-~ 7:BTN* 8:-~
+
+=== H14 start seq 1144 at 1790818995291, end seq 1186; hand-start roster: 0:MidDay=UTG1 1:RaceBa=UTG2 2:flippe=HJ 3:Crowne=BB 4:sharkg=UTG 5:BitRod=LJ 6:danhud=CO 7:calbar=SB 8:dillpi=BTN(D)
+  seq  1141 dt= -2876 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BB 4:-~ 5:-~ 6:-~ 7:BTN* 8:-~
+  seq  1143 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG1 1:UTG2 2:HJc 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1149 dt=  2723 st=unknown  b=0 p=  1.5 | 0:UTG1f 1:UTG2 2:HJc 3:BB 4:UTGf 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1157 dt=  7836 st=ours     b=0 p=  1.5 | 0:UTG1f 1:UTG2f 2:HJc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*
+  seq  1162 dt=  8998 st=unknown  b=0 p=  1.5 | 0:UTG1f 1:UTG2f 2:HJfc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*
+  seq  1173 dt= 17455 st=unknown  b=0 p=    4 | 0:UTG1f 1:UTG2f 2:HJfc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*f
+  seq  1175 dt= 18242 st=unknown  b=0 p=    4 | 0:UTG1f 1:UTG2f 2:HJfc 3:BB 4:UTGf 5:LJf 6:CO 7:SBf 8:BTN*f
+  seq  1177 dt= 19342 st=unknown  b=0 p=  2.5 | 0:UTG1f 1:UTG2f 2:HJc 3:BBf 4:UTGf 5:LJf 6:CO 7:SBf 8:BTN*f
+  seq  1185 dt= 28210 st=no-hand  b=0 p=    0 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1187 dt= 29368 st=no-hand  b=0 p=  0.5 | 0:BB 1:UTG 2:UTG2 3:BTN* 4:SB 5:UTG1 6:LJ 7:CO 8:HJ
+  seq  1188 dt= 30541 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BTN* 4:BB 5:-~ 6:-~ 7:-~ 8:-~
+
+=== H15 start seq 1194 at 1790819030360, end seq 1250; hand-start roster: 0:MidDay=UTG 1:RaceBa=UTG1 2:flippe=LJ 3:Crowne=SB 4:sharkg=BB 5:BitRod=UTG2 6:danhud=HJ 7:calbar=BTN(D) 8:dillpi=CO
+  seq  1190 dt= -2861 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BTN* 4:BB 5:-~ 6:-~ 7:-~ 8:-~
+  seq  1193 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG 1:UTG1 2:LJc 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1197 dt=   927 st=unknown  b=0 p=  1.5 | 0:UTGf 1:UTG1 2:LJc 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1201 dt=  3762 st=ours     b=0 p=  1.5 | 0:UTGf 1:UTG1f 2:LJc 3:SB 4:BB 5:UTG2f 6:HJ 7:BTN* 8:CO
+  seq  1206 dt=  5106 st=unknown  b=0 p=  1.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SB 4:BB 5:UTG2f 6:HJf 7:BTN* 8:CO
+  seq  1214 dt= 10646 st=unknown  b=0 p=  7.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SBf 4:BB 5:UTG2f 6:HJf 7:BTN* 8:CO
+  seq  1217 dt= 11756 st=unknown  b=3 p=  7.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SBf 4:BBf 5:UTG2f 6:HJf 7:BTN* 8:CO
+  seq  1222 dt= 14600 st=unknown  b=4 p=  7.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SBf 4:BBf 5:UTG2f 6:HJf 7:BTN* 8:CO
+  seq  1236 dt= 27164 st=unknown  b=5 p=  7.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SBf 4:BBf 5:UTG2f 6:HJf 7:BTN* 8:CO
+  seq  1245 dt= 33828 st=unknown  b=5 p=  7.5 | 0:UTGf 1:UTG1f 2:LJfc 3:SBf 4:BBf 5:UTG2f 6:HJf 7:BTN* 8:COc
+  seq  1247 dt= 35653 st=unknown  b=5 p=  7.5 | 0:UTGf 1:UTG1f 2:LJc 3:SBf 4:BBf 5:UTG2f 6:HJf 7:BTN*f 8:COc
+  seq  1249 dt= 38238 st=no-hand  b=0 p=    0 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1252 dt= 39785 st=no-hand  b=0 p=  0.5 | 0:SB 1:BB 2:UTG1 3:CO 4:BTN* 5:UTG 6:UTG2 7:HJ 8:LJ
+
+=== H16 start seq 1265 at 1790819080067, end seq 1327; hand-start roster: 0:MidDay=BB 1:RaceBa=UTG 2:flippe=UTG2 3:Crowne=BTN(D) 4:sharkg=SB 5:BitRod=UTG1 6:danhud=LJ 7:calbar=CO 8:dillpi=HJ
+  seq  1263 dt= -1376 st=no-hand  b=0 p=  1.5 | 0:BB 1:-~ 2:-~ 3:-~ 4:BTN* 5:-~ 6:-~ 7:-~ 8:-~
+  seq  1264 dt=     0 st=unknown  b=0 p=  1.5 | 0:BB 1:UTG 2:UTG2c 3:BTN* 4:SB 5:UTG1 6:LJ 7:CO 8:HJ
+  seq  1268 dt=  1359 st=unknown  b=0 p=  1.5 | 0:BB 1:UTGf 2:UTG2c 3:BTN* 4:SB 5:UTG1 6:LJ 7:CO 8:HJ
+  seq  1271 dt=  2965 st=ours     b=0 p=  1.5 | 0:BB 1:UTGf 2:UTG2c 3:BTN* 4:SB 5:UTG1f 6:LJ 7:CO 8:HJ
+  seq  1275 dt=  4364 st=unknown  b=0 p=  1.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN* 4:SB 5:UTG1f 6:LJ 7:CO 8:HJ
+  seq  1279 dt=  6466 st=unknown  b=0 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN* 4:SB 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1283 dt=  8537 st=unknown  b=0 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SB 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1285 dt=  9501 st=unknown  b=0 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SBf 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1290 dt= 12757 st=unknown  b=3 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SBf 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1295 dt= 16824 st=unknown  b=4 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SBf 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1305 dt= 22647 st=unknown  b=5 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SBf 5:UTG1f 6:LJ 7:CO 8:HJf
+  seq  1319 dt= 33452 st=unknown  b=5 p=  3.5 | 0:BB 1:UTGf 2:UTG2fc 3:BTN*f 4:SBf 5:UTG1f 6:LJf 7:COf 8:HJf
+  seq  1323 dt= 36031 st=unknown  b=5 p=  3.5 | 0:BB 1:UTGf 2:UTG2c 3:BTN*f 4:SBf 5:UTG1f 6:LJf 7:COf 8:HJf
+  seq  1325 dt= 38499 st=no-hand  b=5 p=  3.5 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+  seq  1326 dt= 39517 st=no-hand  b=0 p=    0 | 0:SB 1:BB 2:UTG1 3:CO 4:BTN* 5:UTG 6:UTG2 7:HJ 8:LJ
+  seq  1328 dt= 40199 st=no-hand  b=0 p=  0.5 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+  seq  1329 dt= 41357 st=no-hand  b=0 p=  1.5 | 0:BTN* 1:BB 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:-~ 8:-~
+
+=== H17 start seq 1338 at 1790819128282, end seq 1436; hand-start roster: 0:MidDay=SB 1:RaceBa=BB 2:flippe=UTG 3:Crowne=CO 4:sharkg=BTN(D) 6:danhud=UTG1 7:calbar=HJ 8:dillpi=LJ
+  seq  1337 dt=     0 st=unknown  b=0 p=  1.5 | 0:SB 1:BB 2:UTGfc 3:CO 4:BTN* 5:-~ 6:UTG1 7:HJ 8:LJ
+  seq  1345 dt=  3862 st=unknown  b=0 p=  3.5 | 0:SB 1:BB 2:UTGfc 3:CO 4:BTN* 5:-~ 6:UTG1 7:HJ 8:LJf
+  seq  1358 dt= 14989 st=unknown  b=0 p=  3.5 | 0:SB 1:BB 2:UTGfc 3:CO 4:BTN* 5:-~ 6:UTG1 7:HJf 8:LJf
+  seq  1371 dt= 25755 st=unknown  b=0 p=  5.5 | 0:SBf 1:BB 2:UTGfc 3:CO 4:BTN*f 5:-~ 6:UTG1 7:HJf 8:LJf
+  seq  1386 dt= 37354 st=unknown  b=0 p= 18.5 | 0:SBf 1:BB 2:UTGfc 3:CO 4:BTN*f 5:-~ 6:UTG1f 7:HJf 8:LJf
+  seq  1391 dt= 41040 st=unknown  b=3 p= 30.5 | 0:SBf 1:BB 2:UTGfc 3:CO 4:BTN*f 5:-~ 6:UTG1f 7:HJf 8:LJf
+  seq  1400 dt= 47719 st=unknown  b=4 p= 50.7 | 0:SBf 1:BB 2:UTGfc 3:CO 4:BTN*f 5:-~ 6:UTG1f 7:HJf 8:LJf
+  seq  1427 dt= 70018 st=unknown  b=4 p=178.9 | 0:SBf 1:BBf 2:UTGfc 3:CO 4:BTN*f 5:-~ 6:UTG1f 7:HJf 8:LJf
+  seq  1429 dt= 70916 st=unknown  b=4 p= 50.7 | 0:SBf 1:BBf 2:UTGc 3:CO 4:BTN*f 5:-~ 6:UTG1f 7:HJf 8:LJf
+  seq  1435 dt= 79103 st=no-hand  b=0 p=    0 | 0:SB 1:BB 2:UTG1 3:CO 4:BTN* 5:UTG 6:UTG2 7:HJ 8:LJ
+  seq  1437 dt= 80093 st=no-hand  b=0 p=    0 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+
+=== H18 start seq 1449 at 1790819219963, end seq 1493; hand-start roster: 0:MidDay=BTN(D) 1:RaceBa=SB 2:flippe=UTG 3:Crowne=HJ 4:sharkg=CO 5:BitRod=BB 6:danhud=UTG1 7:calbar=LJ 8:dillpi=UTG2
+  seq  1448 dt=     0 st=unknown  b=0 p=    4 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2
+  seq  1453 dt=  1206 st=unknown  b=0 p=    4 | 0:BTN* 1:SB 2:UTGc 3:HJ 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq  1463 dt=  8208 st=unknown  b=0 p=   12 | 0:BTN* 1:SB 2:UTGc 3:HJf 4:CO 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq  1472 dt= 15348 st=unknown  b=0 p=   12 | 0:BTN*f 1:SB 2:UTGc 3:HJf 4:COf 5:BB 6:UTG1f 7:LJ 8:UTG2f
+  seq  1475 dt= 16098 st=unknown  b=0 p=   12 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq  1478 dt= 16928 st=ours     b=0 p=   12 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq  1482 dt= 20451 st=unknown  b=0 p=  6.5 | 0:BTN*f 1:SBf 2:UTGfc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq  1484 dt= 21913 st=unknown  b=0 p=  6.5 | 0:BTN*f 1:SBf 2:UTGc 3:HJf 4:COf 5:BBf 6:UTG1f 7:LJ 8:UTG2f
+  seq  1491 dt= 28903 st=no-hand  b=0 p=  6.5 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1492 dt= 29519 st=no-hand  b=0 p=    0 | 0:BTN* 1:SB 2:UTG 3:HJ 4:CO 5:BB 6:UTG1 7:LJ 8:UTG2
+  seq  1494 dt= 31237 st=no-hand  b=0 p=  0.5 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq  1495 dt= 31855 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BB 3:-~ 4:-~ 5:BTN* 6:-~ 7:-~ 8:-~
+
+=== H19 start seq 1503 at 1790819257642, end seq 1576; hand-start roster: 0:MidDay=CO 1:RaceBa=BTN(D) 2:flippe=BB 3:Crowne=LJ 4:sharkg=HJ 5:BitRod=SB 6:danhud=UTG 7:calbar=UTG2 8:dillpi=UTG1
+  seq  1500 dt= -2058 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BB 3:-~ 4:-~ 5:BTN* 6:-~ 7:-~ 8:-~
+  seq  1502 dt=     0 st=unknown  b=0 p=  1.5 | 0:CO 1:BTN* 2:BBc 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1
+  seq  1511 dt=  5280 st=unknown  b=0 p=  3.5 | 0:CO 1:BTN* 2:BBc 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1516 dt=  7819 st=unknown  b=0 p=  5.5 | 0:CO 1:BTN* 2:BBc 3:LJf 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1519 dt= 10342 st=unknown  b=0 p=  5.5 | 0:COf 1:BTN* 2:BBc 3:LJf 4:HJf 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1523 dt= 12635 st=unknown  b=0 p=  5.5 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJf 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1527 dt= 16205 st=ours     b=0 p=    7 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJf 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1532 dt= 18690 st=unknown  b=3 p=    7 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJf 5:SB 6:UTG 7:UTG2 8:UTG1f
+  seq  1551 dt= 33043 st=unknown  b=3 p= 12.3 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJf 5:SBf 6:UTG 7:UTG2 8:UTG1f
+  seq  1555 dt= 34849 st=unknown  b=4 p= 17.6 | 0:COf 1:BTN*f 2:BBfc 3:LJf 4:HJf 5:SBf 6:UTG 7:UTG2 8:UTG1f
+  seq  1566 dt= 44179 st=unknown  b=4 p= 17.6 | 0:COf 1:BTN*f 2:BBc 3:LJf 4:HJf 5:SBf 6:UTGf 7:UTG2 8:UTG1f
+  seq  1574 dt= 51985 st=no-hand  b=4 p= 17.6 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1575 dt= 52693 st=no-hand  b=0 p=    0 | 0:CO 1:BTN* 2:BB 3:LJ 4:HJ 5:SB 6:UTG 7:UTG2 8:UTG1
+  seq  1577 dt= 54517 st=no-hand  b=0 p=  0.5 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+
+=== H20 start seq 1588 at 1790819320731, end seq 1649; hand-start roster: 0:MidDay=HJ 1:RaceBa=CO 2:flippe=SB 3:Crowne=UTG2 4:sharkg=LJ 5:BitRod=BTN(D) 6:danhud=BB 7:calbar=UTG1 8:dillpi=UTG
+  seq  1585 dt= -2058 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:BTN* 3:-~ 4:-~ 5:-~ 6:BB 7:-~ 8:-~
+  seq  1587 dt=     0 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTGf
+  seq  1592 dt=  1637 st=unknown  b=0 p=  1.5 | 0:HJ 1:CO 2:SBc 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1596 dt=  3168 st=unknown  b=0 p=  2.5 | 0:HJ 1:CO 2:SBc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1598 dt=  4234 st=unknown  b=0 p=  2.5 | 0:HJf 1:CO 2:SBc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1604 dt= 10259 st=unknown  b=0 p=  2.5 | 0:HJf 1:COf 2:SBc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1607 dt= 12111 st=ours     b=0 p=  3.5 | 0:HJf 1:COf 2:SBc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1612 dt= 14397 st=unknown  b=0 p=  3.5 | 0:HJf 1:COf 2:SBfc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1616 dt= 16608 st=unknown  b=3 p=  3.5 | 0:HJf 1:COf 2:SBfc 3:UTG2 4:LJf 5:BTN* 6:BB 7:UTG1f 8:UTGf
+  seq  1633 dt= 30686 st=unknown  b=3 p=  5.3 | 0:HJf 1:COf 2:SBfc 3:UTG2 4:LJf 5:BTN* 6:BBf 7:UTG1f 8:UTGf
+  seq  1639 dt= 34803 st=unknown  b=3 p=  5.3 | 0:HJf 1:COf 2:SBfc 3:UTG2f 4:LJf 5:BTN* 6:BBf 7:UTG1f 8:UTGf
+  seq  1641 dt= 36503 st=unknown  b=3 p=  3.5 | 0:HJf 1:COf 2:SBc 3:UTG2f 4:LJf 5:BTN* 6:BBf 7:UTG1f 8:UTGf
+  seq  1648 dt= 44237 st=no-hand  b=0 p=    0 | 0:HJ 1:CO 2:SB 3:UTG2 4:LJ 5:BTN* 6:BB 7:UTG1 8:UTG
+  seq  1650 dt= 45127 st=no-hand  b=0 p=    0 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq  1651 dt= 45762 st=no-hand  b=0 p=  0.5 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1652 dt= 46641 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:BTN* 7:-~ 8:BB
+
+=== H21 start seq 1660 at 1790819375008, end seq 1780; hand-start roster: 0:MidDay=LJ 1:RaceBa=HJ 2:flippe=BTN(D) 3:Crowne=UTG1 4:sharkg=UTG2 5:BitRod=CO 6:danhud=SB 7:calbar=UTG 8:dillpi=BB
+  seq  1657 dt= -2764 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:BTN* 7:-~ 8:BB
+  seq  1659 dt=     0 st=unknown  b=0 p=  1.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq  1665 dt=  2070 st=unknown  b=0 p=  2.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1f 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq  1667 dt=  2707 st=unknown  b=0 p=  2.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq  1669 dt=  3760 st=unknown  b=0 p=  2.5 | 0:LJf 1:HJ 2:BTN*c 3:UTG1f 4:UTG2f 5:CO 6:SB 7:UTG 8:BB
+  seq  1672 dt=  5535 st=ours     b=0 p=  2.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq  1677 dt=  8421 st=unknown  b=0 p=  5.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SB 7:UTG 8:BB
+  seq  1680 dt= 10460 st=unknown  b=0 p=  5.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1691 dt= 18138 st=unknown  b=2 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1692 dt= 18932 st=unknown  b=3 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1698 dt= 25102 st=ours     b=3 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1703 dt= 26613 st=unknown  b=4 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1734 dt= 55210 st=ours     b=4 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1737 dt= 59281 st=unknown  b=5 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1765 dt= 82567 st=ours     b=5 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1768 dt= 84255 st=unknown  b=5 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BB
+  seq  1770 dt= 84970 st=unknown  b=5 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTG 8:BBc
+  seq  1773 dt= 87146 st=unknown  b=5 p=  9.5 | 0:LJf 1:HJf 2:BTN*c 3:UTG1f 4:UTG2f 5:COf 6:SBf 7:UTGf 8:BBc
+  seq  1774 dt= 88416 st=unknown  b=5 p=  9.5 | 0:LJ 1:HJ 2:BTN*c 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BBc
+  seq  1778 dt= 90510 st=no-hand  b=5 p=  9.5 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq  1779 dt= 91294 st=no-hand  b=0 p=    0 | 0:UTG2 1:LJ 2:CO 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1781 dt= 92440 st=no-hand  b=0 p=  0.5 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1782 dt= 93305 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+
+=== H22 start seq 1793 at 1790819477311, end seq 1876; hand-start roster: 0:MidDay=UTG2 1:RaceBa=LJ 2:flippe=CO 3:Crowne=UTG 4:sharkg=UTG1 5:BitRod=HJ 6:danhud=BTN(D) 7:calbar=BB 8:dillpi=SB
+  seq  1791 dt= -2328 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:-~ 4:-~ 5:-~ 6:-~ 7:BB 8:BTN*
+  seq  1792 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1806 dt=  9558 st=unknown  b=0 p=  1.5 | 0:UTG2 1:LJ 2:COc 3:UTGf 4:UTG1f 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1810 dt= 12339 st=unknown  b=0 p=  1.5 | 0:UTG2f 1:LJ 2:COc 3:UTGf 4:UTG1f 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1814 dt= 14863 st=ours     b=0 p=  1.5 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1819 dt= 18172 st=unknown  b=0 p=    4 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN* 7:BB 8:SB
+  seq  1832 dt= 29060 st=unknown  b=0 p=    4 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SB
+  seq  1834 dt= 29741 st=unknown  b=0 p=    4 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1840 dt= 34093 st=unknown  b=3 p=  5.5 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1841 dt= 35297 st=ours     b=3 p=  5.5 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1845 dt= 38494 st=unknown  b=3 p=  7.3 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1847 dt= 39622 st=unknown  b=4 p=  9.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1850 dt= 42414 st=ours     b=4 p=  9.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1854 dt= 46744 st=unknown  b=4 p= 12.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1857 dt= 48698 st=unknown  b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1861 dt= 53101 st=ours     b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1865 dt= 56131 st=unknown  b=5 p= 20.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BB 8:SBf
+  seq  1869 dt= 58954 st=unknown  b=5 p= 15.1 | 0:UTG2f 1:LJf 2:COc 3:UTGf 4:UTG1f 5:HJf 6:BTN*f 7:BBf 8:SBf
+  seq  1871 dt= 60361 st=unknown  b=5 p= 15.1 | 0:UTG2 1:LJ 2:COc 3:UTG 4:UTG1 5:HJ 6:BTN* 7:BB 8:SB
+  seq  1874 dt= 62325 st=no-hand  b=5 p= 15.1 | 0:LJ 1:HJ 2:BTN* 3:UTG1 4:UTG2 5:CO 6:SB 7:UTG 8:BB
+  seq  1875 dt= 63158 st=no-hand  b=0 p=    0 | 0:UTG1 1:UTG2 2:HJ 3:BB 4:UTG 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1877 dt= 64200 st=no-hand  b=0 p=  0.5 | 0:UTG 1:UTG1 2:LJ 3:SB 4:BB 5:UTG2 6:HJ 7:BTN* 8:CO
+  seq  1878 dt= 65531 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BB 4:-~ 5:-~ 6:-~ 7:BTN* 8:-~
+
+=== H23 start seq 1886 at 1790819548888, end seq 1911; hand-start roster: 0:MidDay=UTG1 1:RaceBa=UTG2 2:flippe=HJ 3:Crowne=BB 4:sharkg=UTG 5:BitRod=LJ 6:danhud=CO 7:calbar=SB 8:dillpi=BTN(D)
+  seq  1883 dt= -2752 st=no-hand  b=0 p=  1.5 | 0:-~ 1:-~ 2:-~ 3:BB 4:-~ 5:-~ 6:-~ 7:BTN* 8:-~
+  seq  1885 dt=     0 st=unknown  b=0 p=  1.5 | 0:UTG1 1:UTG2 2:HJc 3:BB 4:UTGf 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1893 dt=  4461 st=unknown  b=0 p=  1.5 | 0:UTG1f 1:UTG2 2:HJc 3:BB 4:UTGf 5:LJ 6:CO 7:SB 8:BTN*
+  seq  1900 dt= 11324 st=ours     b=0 p=  1.5 | 0:UTG1f 1:UTG2f 2:HJc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*
+  seq  1905 dt= 12402 st=unknown  b=0 p=  1.5 | 0:UTG1f 1:UTG2f 2:HJfc 3:BB 4:UTGf 5:LJf 6:CO 7:SB 8:BTN*

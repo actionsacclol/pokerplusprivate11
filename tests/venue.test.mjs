@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { currencyOf, looksLikePlayMoney, siteOf, venueOf } from './.build/stake-venue.mjs';
+import { currencyFromWallet, currencyOf, looksLikePlayMoney, siteOf, venueOf } from './.build/stake-venue.mjs';
 
 test('the site comes from the host of the page actually attached to', () => {
   assert.equal(siteOf('https://stake.us/casino/games/poker'), 'stake.us');
@@ -93,4 +93,56 @@ test('it needs enough seats to mean anything', () => {
 
 test('an unreadable blind decides nothing', () => {
   assert.equal(looksLikePlayMoney(0, [5000, 5000, 5000, 5000]), false);
+});
+
+// ── The Gold Coin room names no currency in its path ─────────────────────────
+//
+// Seen live on 2026-12-01 with the packaged 2.8.0: Stake Cash is served from
+// `sk-play.poker-server.com/stakepokersc/d/`, Gold Coins from
+// `sk-play.poker-server.com/d/` on the same host. The frame path can therefore
+// say "Stake Cash" and can never say "Gold Coins", and a 100/200 Gold Coin
+// session was recorded with `playMoney: null` — which the fleet scripts treat
+// as "not known to be play money" and pool. The host page's own currency
+// switch is what says it.
+
+test('the page currency switch settles what the frame path cannot', () => {
+  const page = 'https://stake.us/casino/games/poker';
+  const goldFrame = 'https://sk-play.poker-server.com/d/?lang=en&tableId=1310001';
+
+  assert.equal(venueOf(page, goldFrame).playMoney, null, 'without the switch it is still unknown');
+
+  const gold = venueOf(page, goldFrame, 'in-game-currency-gold GC');
+  assert.equal(gold.currency, 'gc');
+  assert.equal(gold.currencyVia, 'page-wallet');
+  assert.equal(gold.playMoney, true);
+  assert.equal(gold.walletMarker, 'in-game-currency-gold GC', 'kept verbatim');
+
+  const cash = venueOf(page, 'https://skp223817.org/d/?tableId=7', 'neo-wallet-amount SC (In Play)');
+  assert.equal(cash.currency, 'sc');
+  assert.equal(cash.playMoney, false);
+});
+
+test('the frame path still wins when it names the room, and stake.com ignores the switch', () => {
+  const page = 'https://stake.us/casino/games/poker';
+  // The room actually being served outranks a switch that may lag behind it.
+  const r = currencyOf(page, 'https://sk-play.poker-server.com/stakepokersc/d/?tableId=1', 'in-game-currency-gold GC');
+  assert.deepEqual(r, { currency: 'sc', currencyVia: 'frame-path' });
+  assert.deepEqual(currencyOf('https://stake.com/casino/games/poker', 'https://skp1.org/d/?tableId=1', 'GC'), { currency: 'real', currencyVia: 'site' });
+  // A page that is not Stake at all says nothing about Stake's currencies.
+  assert.deepEqual(currencyOf('https://example.com/poker', 'https://skp1.org/d/?tableId=1', 'GC'), { currency: null, currencyVia: null });
+});
+
+test('a marker that names both currencies, or neither, is unknown', () => {
+  assert.equal(currencyFromWallet(null), null);
+  assert.equal(currencyFromWallet(''), null);
+  assert.equal(currencyFromWallet('in-game-currency'), null);
+  assert.equal(currencyFromWallet('GC SC'), null, 'an open dropdown listing both decides nothing');
+  assert.equal(currencyFromWallet('in-game-currency-gold'), 'gc');
+  assert.equal(currencyFromWallet('GC (In Play)'), 'gc');
+  assert.equal(currencyFromWallet('SC'), 'sc');
+  // The Stake Cash marker exactly as the page carries it (read live 2026-12-01).
+  assert.equal(currencyFromWallet('in-game-currency-sweeps SC'), 'sc');
+  assert.equal(currencyFromWallet('SC (In Play)'), 'sc');
+  // Letters inside other words do not count: "scroll" is not Stake Cash.
+  assert.equal(currencyFromWallet('scroll-area'), null);
 });

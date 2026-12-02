@@ -1,0 +1,61 @@
+BUILD IDENTITY (per strategyHash+user)
+hash (user)                                    sess         dates nonblind pf folds booked!=0      bb taper spots checked seatLostObs
+110010f4986d1ac7 (Alnsolis)                       1  09-17..09-17                94         4    -2.0           2       1           0
+27cbbd5aea1ac26e (Alnsolis)                       1  09-18..09-18                 5         1    -0.5           2       0           0
+28d9991d29bd2729 (Alnsolis)                       3  09-17..09-17               556        29   -15.0           9       6           0
+3bc7e625d8720a77 (Alnsolis)                       2  09-16..09-16                92         5    -2.5           0       0           0
+3db7397a402f0952 (Alnsolis)                       1  09-16..09-16               152        19     2.5           1       0           0
+431768fd5db9375a (Alnsolis)                       2  09-16..09-16                72         1    -0.5           0       0           0
+431768fd5db9375a (iyainaja44)                     1  09-16..09-16                44         0     0.0           0       0           0
+964d0b557f63b177 (iyainaja44)                     2  09-17..09-17                91         5    -2.5           1       0           0
+a65f0d4ffa757708 (Alnsolis)                       1  09-18..09-18                 1         0     0.0           0       0           0
+ad031778425c947a (Alnsolis)                       3  09-16..09-16                74        18    -9.0           5       3           0
+dd82e9fc44ae3457 (iyainaja44)                     1  09-17..09-17                11         0     0.0           0       0           0
+f0097eacab17df53 (Alnsolis)                       1  09-18..09-18                34         1    -0.5           0       0           0
+
+INTEGRITY
+sessions with |sum(resultBB) - last netBB| > 2bb: 0/19
+maxPot-impossible hands: 0 (0.0bb)   phantom wins: 3 (124.0bb)   rebuys: 4 (138.0bb, excluded by construction)
+sessions with hands but no session-end: 1
+    2026-09-17T21-23-13 Alnsolis hands=77 net=-17.5
+
+BUST-HALT AUDIT ("no chips readable" stops): 5 sessions
+session               user            result committed  maxPot startStk  endStk  last hand decisions
+2026-09-16T14-41-43   Alnsolis         -39.5       1.0    49.0     39.5     0.0  preflop:RAISE38.5
+2026-09-16T20-44-38   iyainaja44       -31.5       0.0    46.5     31.5     0.0  preflop:RAISE31.5
+2026-09-16T16-31-48   iyainaja44       -15.0       0.0    19.5     15.0     0.0  preflop:ALL-IN15
+2026-09-16T22-14-51   iyainaja44       -15.0       1.0    32.5     15.0     0.0  preflop:ALL-IN14
+2026-09-16T18-17-13   iyainaja44       -12.0       1.0    35.0     12.0     0.0  preflop:ALL-IN11
+bust halts where the booked loss exceeds the hand's pot ceiling: 0, 0.0bb
+
+WINRATE (1.7.0, resultBB per hand, CI95 from measured spread)
+cut                                                            hands    netBB  bb/100    ci95   sd/h
+ALL 1.7.0 default tuning, bluff off/null, all builds               0      0.0     0.0 ±   n/a    0.0
+  … minus the 10 largest wins                                      0      0.0     0.0 ±   n/a    0.0
+  … minus the 10 largest losses                                    0      0.0     0.0 ±   n/a    0.0
+  … trimmed both (10 each)                                         0      0.0     0.0 ±   n/a    0.0
+cohort 11001 bluff=null custom(balanced)                         171    142.0    83.0 ± 209.2   14.0
+cohort 27cbb bluff=null custom(balanced)                          21      7.5    35.7 ± 848.4   19.8
+cohort 28d99 bluff=null custom(balanced)                         834   -201.5   -24.2 ±  38.8    5.7
+cohort 3bc7e bluff=null custom(balanced)                         130    -70.3   -54.1 ± 102.9    6.0
+cohort 3db73 bluff=null custom(balanced)                         286     20.0     7.0 ±  53.9    4.6
+cohort 43176 bluff=null custom(balanced)                         210    -90.0   -42.9 ± 115.9    8.6
+cohort 964d0 bluff=null custom(balanced)                         148    -79.0   -53.4 ± 131.9    8.2
+cohort a65f0 bluff=null custom(balanced)                           4      6.5   162.5 ± 351.9    3.6
+cohort ad031 bluff=null custom(balanced)                         193   -174.5   -90.4 ±  75.2    5.3
+cohort dd82e bluff=null custom(balanced)                          20    -43.0  -215.0 ± 191.6    4.4
+cohort f0097 bluff=null custom(balanced)                          77    -17.5   -22.7 ±  55.3    2.5
+stake 0.01/0.02 [custom]                                        1972   -424.0   -21.5 ±  32.4    7.3
+stake 0.05/0.1 [custom]                                          122    -75.8   -62.1 ± 109.2    6.2
+user Alnsolis [11001 bluff=null custom(balanced)]                171    142.0    83.0 ± 209.2   14.0
+user Alnsolis [27cbb bluff=null custom(balanced)]                 21      7.5    35.7 ± 848.4   19.8
+user Alnsolis [28d99 bluff=null custom(balanced)]                834   -201.5   -24.2 ±  38.8    5.7
+user Alnsolis [3bc7e bluff=null custom(balanced)]                130    -70.3   -54.1 ± 102.9    6.0
+user Alnsolis [3db73 bluff=null custom(balanced)]                286     20.0     7.0 ±  53.9    4.6
+user Alnsolis [43176 bluff=null custom(balanced)]                128    -50.0   -39.1 ±  75.8    4.4
+user Alnsolis [a65f0 bluff=null custom(balanced)]                  4      6.5   162.5 ± 351.9    3.6
+user Alnsolis [ad031 bluff=null custom(balanced)]                193   -174.5   -90.4 ±  75.2    5.3
+user Alnsolis [f0097 bluff=null custom(balanced)]                 77    -17.5   -22.7 ±  55.3    2.5
+user iyainaja44 [43176 bluff=null custom(balanced)]               82    -40.0   -48.8 ± 273.4   12.6
+user iyainaja44 [964d0 bluff=null custom(balanced)]              148    -79.0   -53.4 ± 131.9    8.2
+user iyainaja44 [dd82e bluff=null custom(balanced)]               20    -43.0  -215.0 ± 191.6    4.4

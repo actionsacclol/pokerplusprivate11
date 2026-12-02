@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AutopilotState } from '@shared/types';
 import { cls, money } from '../utils/format';
+import { winrateInterval, winrateResolved } from '@shared/analysis/variance';
 
 /**
  * The bit of a HUD you are allowed to grab.
@@ -139,9 +140,14 @@ export function HudStats() {
       </span>
       <span>{state.handsPlayed}h</span>
       {bb100 != null && (
-        <span className={bb100 >= 0 ? 'text-emerald-400/60' : 'text-rose-400/60'}>
+        // With its interval, and coloured only when the interval clears zero:
+        // over a session's worth of hands this number is mostly the deck.
+        <span
+          title="Win rate per 100 hands, with its 95% interval at this many hands"
+          className={!winrateResolved(state.netBB, state.handsPlayed) ? '' : bb100 >= 0 ? 'text-emerald-400/60' : 'text-rose-400/60'}
+        >
           {bb100 >= 0 ? '+' : ''}
-          {bb100.toFixed(0)}/100
+          {bb100.toFixed(0)}/100 ±{(winrateInterval(state.handsPlayed) ?? 0).toFixed(0)}
         </span>
       )}
       {foldPct != null && <span title="Preflop folds">fold {foldPct.toFixed(0)}%</span>}

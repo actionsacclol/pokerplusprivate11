@@ -139,10 +139,35 @@ test('a hand below the value gate gets no tolerance', () => {
 });
 
 test('multiway the tolerance does not apply', () => {
-  // The same top pair as the first fixture, into two players on the river:
-  // the check EV is honest against a field and the model's answer stands.
+  // Pocket eights on 2-7-2-9-5 with the initiative, 29bb pot. Heads-up it is a
+  // value bet. Into two players it is 62% against the field — over the value
+  // gate — and the model scores the bet about half a blind under the check:
+  // well inside the 5%-of-pot tolerance, which heads-up would hand it to the
+  // bet. Multiway the check EV is honest and the model's answer stands.
+  //
+  // The fixture before 2026-12-01 was top pair top kicker into two players,
+  // which checked only because a called bet was priced as called by BOTH
+  // opponents at once. With the caller-count mixture that hand bets on plain
+  // EV, which is the fix working rather than the tolerance leaking.
+  const river = { hero: c('8c 8d'), board: c('2h 7c 2d 9h 5c'), potBB: 29, heroWasAggressor: true };
+  const headsUp = decide(spot(river));
+  assert.ok(isValueBet(headsUp), `heads-up this is a value bet, got ${headsUp.action}: ${headsUp.reasons.join(' / ')}`);
+
+  const d = decide(spot({ ...river, seats: 6, villains: 2, villainCalledPreflop: false }));
+  assert.equal(d.action, 'CHECK', d.reasons.join(' / '));
+  assert.ok(d.equity >= TUNING.valueGate, `the hand is over the value gate (${(d.equity * 100).toFixed(1)}%), so only the heads-up rule keeps the tolerance off it`);
+  const bet = (d.alternatives ?? []).filter((a) => a.action === 'BET').sort((a, b) => b.ev - a.ev)[0];
+  assert.ok(bet, 'the bet it declined is on record');
+  assert.ok(d.ev - bet.ev < river.potBB * 0.05, `the bet trails the check by ${(d.ev - bet.ev).toFixed(2)}bb, inside the tolerance it was not given`);
+});
+
+test('a bet into several players is priced on who calls, not on everybody calling', () => {
+  // The old fixture, kept as the regression for the multiway pricing itself:
+  // top pair top kicker, two opponents, river. Priced as a three-way showdown
+  // against two continuing ranges it checked; priced as "usually one of them
+  // calls" it is a value bet.
   const d = decide(
     spot({ hero: c('Qc Ac'), board: c('Qd 9d 8s 4s 2c'), potBB: 29, seats: 6, villains: 2, villainCalledPreflop: false, heroWasAggressor: true }),
   );
-  assert.equal(d.action, 'CHECK', d.reasons.join(' / '));
+  assert.ok(isValueBet(d), `expected a value bet, got ${d.action}: ${d.reasons.join(' / ')}`);
 });

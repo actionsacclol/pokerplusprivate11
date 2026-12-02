@@ -44,6 +44,8 @@ import * as stakeTable from './system/stakeTable';
 import * as engine from './system/engine';
 import * as opponents from './system/opponents';
 import * as recorder from './system/recorder';
+import * as reportBundle from './system/reportBundle';
+import { redactSettings } from '@shared/diagnostics/redact';
 import * as hotkeys from './system/hotkeys';
 import * as history from './system/handHistory';
 import * as license from './system/license';
@@ -53,6 +55,7 @@ import { logger } from './system/logger';
 import * as overlay from './system/overlay';
 import * as thoughtHud from './system/thoughtHud';
 import * as store from './system/settings-store';
+import * as vision from './system/vision';
 import * as startup from './system/startup';
 
 /** Broadcast to every window — never a hardcoded recipient list (§6). */
@@ -215,9 +218,10 @@ export function registerIpc(onHotkeysChanged: () => void): void {
       }
 
       const settings = (readJson('settings.json') as Record<string, unknown>) ?? {};
-      const safeSettings = { ...settings };
-      delete safeSettings.anthropicApiKey;
-      delete safeSettings.openaiApiKey;
+      // Every credential, not only the two AI keys: this file is made to be
+      // sent to somebody, and it used to carry the AI Access token with it —
+      // the one that lets its holder press buttons at this user's table.
+      const safeSettings = redactSettings(settings);
 
       const payload = {
         exportVersion: 1,
@@ -247,6 +251,31 @@ export function registerIpc(onHotkeysChanged: () => void): void {
       shell.showItemInFolder(result.filePath);
       const sessionCount = Object.keys(sessions).length;
       return ok(undefined, `Saved ${sessionCount} session(s) of data — send that file to share it.`);
+    }),
+  );
+
+  // One zip with what a reader problem needs: the log, the site journal and its
+  // screenshots, the site profiles and fonts, and the newest sessions whole.
+  // Written where the user chooses; nothing is uploaded.
+  ipcMain.handle('app:reportProblem', (_e, note?: string) =>
+    guard('app:reportProblem', async () => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const opts = {
+        title: 'Save a problem report to send',
+        defaultPath: path.join(app.getPath('desktop'), `krypt-poker-report-${stamp}.zip`),
+        filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+      };
+      const result = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      if (result.canceled || !result.filePath) return ok(undefined, 'Report cancelled.');
+      const r = reportBundle.build(result.filePath, typeof note === 'string' ? note : '');
+      shell.showItemInFolder(r.file);
+      const mb = (r.bytes / 1048576).toFixed(1);
+      return ok(
+        { files: r.files, bytes: r.bytes, sessions: r.sessions.length, screenshots: r.screenshots },
+        `Saved a ${mb} MB report: ${r.sessions.length} session(s), ${r.screenshots} picture(s). Send that file.` +
+          (r.bytes > 10 * 1048576 ? ' It is over 10 MB, so some chat apps will refuse it — share it as a link instead.' : ''),
+      );
     }),
   );
 
@@ -445,6 +474,94 @@ export function registerIpc(onHotkeysChanged: () => void): void {
   );
 
   ipcMain.handle('browser:latestTable', () => guard('browser:latestTable', () => ok(engine.latestTable())));
+
+  // ── Screen reader ───────────────────────────────────────────────────────
+  //
+  // Any poker client, read off the pixels through a profile the user draws.
+  // Pointing it at a window changes nothing about what the app plays through;
+  // only `vision:activate` does, and only for a complete profile.
+
+  ipcMain.handle('vision:status', () => guard('vision:status', () => ok(vision.status())));
+  ipcMain.handle('vision:profiles', () => guard('vision:profiles', () => ok(vision.listProfiles())));
+  ipcMain.handle('vision:saveProfile', (_e, profile: unknown) =>
+    guard('vision:saveProfile', () => ok(vision.saveProfile(profile), 'Saved.')),
+  );
+  ipcMain.handle('vision:deleteProfile', (_e, id: string) =>
+    guard('vision:deleteProfile', () => {
+      vision.deleteProfile(String(id));
+      broadcast({ type: 'status', status: engine.status() });
+      return ok(vision.listProfiles(), 'Deleted.');
+    }),
+  );
+  ipcMain.handle('vision:windows', () => guard('vision:windows', async () => ok(await vision.listWindows())));
+  ipcMain.handle('vision:target', (_e, profileId: string, hwnd?: string | null) =>
+    guard('vision:target', async () => ok(await vision.target(String(profileId), hwnd ?? null))),
+  );
+  ipcMain.handle('vision:shot', () => guard('vision:shot', async () => ok(await vision.calibrationShot())));
+  ipcMain.handle('vision:read', () =>
+    guard('vision:read', async () => {
+      const r = await vision.readAll(store.load().tableUsername);
+      return ok({ ...r, images: vision.regionImages() });
+    }),
+  );
+  ipcMain.handle('vision:table', () =>
+    guard('vision:table', async () => {
+      // The full normalised read — what the engine would be handed — which
+      // only exists while the reader is the active source.
+      if (!vision.isActive()) return fail('Turn on "Play through this window" to see the table as the engine sees it.');
+      const table = await stakeTable.read(store.load().tableUsername);
+      return ok(table, table.blocking ?? '');
+    }),
+  );
+  ipcMain.handle('vision:teach', (_e, regionId: string, answer: string) =>
+    guard('vision:teach', async () => {
+      const r = await vision.teachRegion(String(regionId), String(answer));
+      return r.ok ? ok(r, r.message) : fail(r.message);
+    }),
+  );
+  ipcMain.handle('vision:autoDetect', (_e, watchSeconds?: unknown) =>
+    guard('vision:autoDetect', async () => {
+      const secs = typeof watchSeconds === 'number' && Number.isFinite(watchSeconds) ? watchSeconds : 0;
+      const r = await vision.autoDetect(store.load().tableUsername, { watchSeconds: secs });
+      return ok(r, `Layout found: ${r.profile.seats.length} seats, ${r.profile.buttons.length} buttons; taught ${r.font.taught.length} text box(es).`);
+    }),
+  );
+  ipcMain.handle('vision:detectProgress', () => guard('vision:detectProgress', () => ok(vision.detectProgress())));
+  ipcMain.handle('vision:stopDetect', () => guard('vision:stopDetect', () => ok(vision.stopDetect())));
+  ipcMain.handle('vision:autoTeach', () =>
+    guard('vision:autoTeach', async () => {
+      const r = await vision.autoTeach();
+      return ok(r, r.taught.length ? `Learned the font from ${r.taught.length} box(es).` : 'Nothing new to learn on screen right now.');
+    }),
+  );
+  ipcMain.handle('vision:selfTeach', () => guard('vision:selfTeach', () => ok(vision.selfTeachState())));
+  ipcMain.handle('vision:nameCard', (_e, id: string, label: string) =>
+    guard('vision:nameCard', () => {
+      const r = vision.nameCard(String(id), String(label));
+      return r.ok ? ok(r, r.message) : fail(r.message);
+    }),
+  );
+  ipcMain.handle('vision:dropCards', () => guard('vision:dropCards', () => ok(vision.dropPendingCards())));
+  ipcMain.handle('vision:forget', (_e, profileId: string, what: { character?: string; group?: string; label?: string }) =>
+    guard('vision:forget', () => ok(vision.forget(String(profileId), what ?? {}))),
+  );
+  ipcMain.handle('vision:books', (_e, profileId: string) => guard('vision:books', () => ok(vision.bookSummary(String(profileId)))));
+  ipcMain.handle('vision:problems', (_e, profileId: string) => guard('vision:problems', () => ok(vision.problems(String(profileId)))));
+  ipcMain.handle('vision:activate', (_e, on: boolean) =>
+    guard('vision:activate', () => {
+      if (on && autopilot.isRunning()) return fail('Stop the autopilot before switching table source.');
+      if (!on && autopilot.isRunning() && vision.isActive()) return fail('Stop the autopilot before switching table source.');
+      const st = on ? vision.activate() : vision.deactivate();
+      broadcast({ type: 'status', status: engine.status() });
+      return ok(st, st.message);
+    }),
+  );
+  ipcMain.handle('vision:dryRun', (_e, action: string) =>
+    guard('vision:dryRun', async () => {
+      const outcome = await vision.act({ action: (action || 'FOLD') as never, preset: null, amount: null, dryRun: true });
+      return outcome.ok ? ok(outcome, outcome.message) : fail(outcome.message);
+    }),
+  );
 
   // ── Autopilot ───────────────────────────────────────────────────────────
   //

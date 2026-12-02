@@ -24,8 +24,19 @@
  *    action.
  */
 
-/** Trailing currency-and-digits, optional. Shared by every action pattern. */
-const AMOUNT = '\\s*[$€£]?\\s*[0-9.,]*$';
+/**
+ * Trailing currency-and-digits, optional. Shared by every action pattern.
+ *
+ * The digits may carry a magnitude letter. From 1,000 chips up the Stake client
+ * abbreviates what it prints on a button — `Call2K`, `Call2.40K`, `Raise4.20K`
+ * (captured live 2026-12-01) — and a digits-only pattern does not see those as
+ * buttons at all. At a 100/200 table that is every call above five big blinds:
+ * the one such call in a 50-hand run was "not found" three times, the clock ran
+ * out and the seat was sat out of a hand it had decided to continue. The letter
+ * is only accepted straight after a digit, so `Bet`, `Check` and the standing
+ * instructions ("Fold to any bet") read exactly as before.
+ */
+const AMOUNT = '\\s*[$€£]?\\s*(?:[0-9.,]*|[0-9.,]*[0-9]\\s?[kmb])$';
 
 export const FOLD_RE = new RegExp('^fold' + AMOUNT, 'i');
 export const CHECK_RE = new RegExp('^check' + AMOUNT, 'i');
@@ -153,8 +164,47 @@ export const TABLE_URL_SIGNATURE = /\/d\/\?[^#]*[?&]?tableId=\d/i;
  * it.
  */
 export function amountOf(label: string): number | null {
-  const m = /([0-9][0-9.,]*)/.exec(label.replace(/,/g, ''));
+  return amountInfo(label)?.value ?? null;
+}
+
+/**
+ * The number on a button, and how exactly the button states it.
+ *
+ * `2.40K` is 2,400 give or take: the client rounds to two decimals of the
+ * magnitude, so an abbreviated amount is good to `resolution` (10 chips for K)
+ * and no better. `approx` says so, and a caller with an exact source for the
+ * same number — the chips on the felt — should prefer that one.
+ */
+export function amountInfo(label: string): { value: number; approx: boolean; resolution: number } | null {
+  const m = /[0-9][0-9.,]*/.exec(label);
   if (!m) return null;
-  const v = parseFloat(m[1]);
+  const suffix = /^\s?([kmb])\s*$/i.exec(label.slice(m.index + m[0].length));
+  const mult = suffix ? { k: 1e3, m: 1e6, b: 1e9 }[suffix[1].toLowerCase() as 'k' | 'm' | 'b'] : 1;
+  const plain = plainNumber(m[0]);
+  if (plain === null) return null;
+  // Rounded to a whole number of chips: 2.4 × 1000 is 2400.0000000000005.
+  return mult === 1
+    ? { value: plain, approx: false, resolution: 0 }
+    : { value: Math.round(plain * mult), approx: true, resolution: mult / 100 };
+}
+
+function plainNumber(digits: string): number | null {
+  let s = digits.replace(/[.,]+$/, '');
+  // Every comma used to be deleted before parsing, which is right for
+  // "1,234.50" and a hundredfold wrong for a client that writes decimals with
+  // a comma: "Call 2,50" was priced as 250. The Stake client never does that,
+  // but the screen reader feeds this function labels from any site.
+  const hasDot = s.includes('.');
+  const commas = (s.match(/,/g) ?? []).length;
+  if (hasDot && commas > 0) {
+    // Whichever mark comes last is the decimal one.
+    s = s.lastIndexOf('.') > s.lastIndexOf(',') ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(',', '.');
+  } else if (commas === 1 && (s.startsWith('0,') || !/^\d{1,3},\d{3}$/.test(s))) {
+    // One comma that is not a thousands separator — "2,50", "0,500", "12,5".
+    s = s.replace(',', '.');
+  } else if (commas > 0) {
+    s = s.replace(/,/g, '');
+  }
+  const v = parseFloat(s);
   return Number.isFinite(v) ? v : null;
 }

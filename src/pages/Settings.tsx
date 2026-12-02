@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FolderOpen, Loader2, Move, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import type { AiProvider, LicenseStatus } from '@shared/types';
+import { ReportProblem } from '../components/ReportProblem';
 import {
   Badge,
   Card,
@@ -546,6 +547,15 @@ export function Settings() {
               <Upload className="h-4 w-4" />
               Export my data
             </GhostButton>
+          </Card>
+          <ReportProblem />
+          <Card>
+            <Switch
+              label="Keep pictures of the table for problem reports"
+              description="When the Any Site reader is set up, or stops being able to read a table or press a button, the app keeps a picture of that table window — the newest 24, in its data folder. No picture is taken while another window is over the table. They are never uploaded; they only leave this computer inside a problem report you save and send yourself. They show your cards and stack, so this is a switch."
+              checked={settings.diagnosticScreenshots}
+              onChange={(v) => void saveSettings({ diagnosticScreenshots: v })}
+            />
           </Card>
         </div>
       </Section>

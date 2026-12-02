@@ -45,6 +45,14 @@ test('the amount comes off a concatenated label', () => {
   assert.equal(amountOf('Raise0.76'), 0.76);
   assert.equal(amountOf('Call 1,234.50'), 1234.5);
   assert.equal(amountOf('Bet $2.50'), 2.5);
+  // A decimal comma is a decimal, not a thousands separator: "Call 2,50" was
+  // read as 250 until 2026-12-01.
+  assert.equal(amountOf('Call 2,50'), 2.5);
+  assert.equal(amountOf('Call 0,500'), 0.5);
+  assert.equal(amountOf('Raise 12,5'), 12.5);
+  assert.equal(amountOf('Call 1.234,50'), 1234.5);
+  assert.equal(amountOf('Call 2,500'), 2500);
+  assert.equal(amountOf('Call 1,234,567'), 1234567);
 });
 
 test('a button with no amount reports null, not zero', () => {
@@ -282,4 +290,36 @@ test('the table signature never latches onto the lobby or an unrelated page', ()
   ]) {
     assert.equal(TABLE_URL_SIGNATURE.test(url), false, `${url} is not a table and must not match`);
   }
+});
+
+// ── Abbreviated amounts ──────────────────────────────────────────────────────
+//
+// Captured off the live client on 2026-12-01: from 1,000 chips up a button
+// reads `Call2K`, `Call2.40K`, `Raise4.20K`. The digits-only pattern did not
+// see those as buttons, so above five big blinds at a 100/200 table there was
+// no Call to press: three "could not find an enabled Call button" in a row, a
+// clock fold, and the seat sat out.
+
+test('a button with an abbreviated amount is still that button', () => {
+  for (const l of ['Call2K', 'Call2.40K', 'Call 2.40K', 'Call 2.4 k', 'Call1.25M']) assert.ok(CALL_RE.test(l), l);
+  for (const l of ['Raise4.20K', 'Bet1K', 'All-In 8.74K']) assert.ok(RAISE_RE.test(l), l);
+  assert.ok(ACTION_RE.test('Call2K'));
+  // The letter only counts straight after a digit.
+  assert.ok(!CALL_RE.test('Callback'));
+  assert.ok(!CALL_RE.test('Call K'));
+  assert.ok(!FOLD_RE.test('Fold to any bet'), 'a standing instruction is still not an action');
+  assert.ok(!CHECK_RE.test('Check/Fold'));
+  assert.ok(RAISE_RE.test('Bet'), 'a bare verb reads as before');
+});
+
+test('an abbreviated amount is multiplied out, to a whole chip', () => {
+  assert.equal(amountOf('Call2K'), 2000);
+  assert.equal(amountOf('Call2.40K'), 2400);
+  assert.equal(amountOf('Raise4.20K'), 4200);
+  assert.equal(amountOf('All-In 1.25M'), 1250000);
+  assert.equal(amountOf('Call 2.4 k'), 2400);
+  // Not a magnitude: a letter that starts another word, and the preset labels.
+  assert.equal(amountOf('Call 600'), 600);
+  assert.equal(amountOf('3BB'), 3);
+  assert.equal(amountOf('75% Pot'), 75);
 });

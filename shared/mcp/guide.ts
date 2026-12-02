@@ -35,6 +35,27 @@ board and the action bar can each lag by a read.
   the buttons as \`{ action, amountBB }\` (e.g. \`{ "action": "CALL",
   "amountBB": 3.8 }\`), which are the only moves \`act\` can make right now.
 
+## Any other poker site: the screen reader
+The app reads Stake from the page itself. Any other client is read off the
+screen through a profile: boxes drawn over the table window, and a taught
+font, card deck and markers. You can set one up for the user, once they have
+switched on "Allow screen capture" on the AI Access page — listing windows,
+pointing the reader at one, taking a picture and saving a profile all need it,
+because they let you look at any window on the computer. Ask them to turn it
+off again when the site is set up.
+
+1. \`vision_windows\`, then \`vision_profile\` with a new profile (boxes as
+   0-1 fractions of the window) and \`vision_target\` it.
+2. \`vision_screenshot\` to see the table and place every box; save again.
+3. \`vision_read\` to see what each box reads. For every "?" or unmatched
+   card/marker, \`vision_screenshot\` with that \`region\` and
+   \`vision_teach\` what it shows. Each character/card/marker is taught once.
+4. When \`vision_status\` shows an empty checklist and reads are clean,
+   \`vision_play\` with \`on: true\`. Every other tool now plays that window.
+
+The reader refuses what it was not taught (it never guesses a digit), so a
+missed character stops a hand rather than misplaying it.
+
 ## Deciding
 - \`solve\` — read the table and run the engine on it exactly as the advisor
   would. Returns action, size, equity, required equity, EV, the reasons and the
@@ -68,9 +89,32 @@ The deadline never shoves when the user has "allow all-ins" off.
 
 ## Acting (needs "allow actions" and a licence)
 - \`act\` — press FOLD, CHECK, CALL, BET, RAISE or ALL-IN. \`sizeBB\` is the
-  raise-to total for the street. The app maps it onto the client's preset
-  buttons or types it; \`dryRun: true\` shows the plan without clicking.
-  Refuses when it is not the hero's turn or the autopilot is running.
+  raise-to total for the street. \`sizing\`: "auto" (a preset within
+  \`maxDeviationPct\`, default 20%, else typed), "exact" (typed, or refused),
+  "preset" (nearest preset). The reply's \`sizeBB\` / \`plannedToBB\` is what
+  was actually planned; \`requestedSizeBB\` is what you asked; \`control\`
+  says preset / typed / all-in-button. After a real click \`result.status\`
+  is confirmed / timeout / unknown, with \`executedToBB\` read back.
+  Pass \`expectHandId\` and \`expectTurnId\` (from \`get_table\` or the
+  packet) and nothing is clicked if the spot has moved on (STALE_TURN);
+  pass \`idempotencyKey\` and a retry never presses twice. \`dryRun: true\`
+  shows the plan, including any min/max adjustment, without clicking.
+- \`lease\` — acquire the only right to act; others get LEASE_HELD.
+  \`stop_all\` turns every automation off (autopilot, deadlines, waits,
+  lease); \`cancel_wait\` ends waits and disarms a pending deadline.
+- \`open_cards\` and \`set_seat_state\` do the table-keeping on their own,
+  without the engine; \`wait_for_change\` is a read-only wait that never clicks.
+- Errors carry a stable code (\`structuredContent.error.code\`, also
+  \`[CODE]\` at the start of the text) and a \`retryable\` flag: NOT_CONNECTED,
+  NOT_HERO_TURN, STALE_TURN, READ_BLOCKED, LEASE_HELD, BAD_SIZE, NO_CONTROL,
+  NOT_ALLOWED, NOT_LICENSED, AUTOPILOT_RUNNING, TOO_LATE, CLICK_FAILED.
+- Amounts: every \`*BB\` is big blinds. \`toBB\`/\`totalBB\` is hero's street
+  total after the action; \`additionalBB\` is chips added now. \`potBB\`
+  includes the current street's bets (\`streetBetsBB\`); \`callAmountBB\` is
+  the price capped at hero's stack.
+- The client's turn clock is NOT readable yet: \`clock.deadlineAt\` and
+  \`remainingMs\` are null. \`clock.heroTurnElapsedMs\` counts from when the
+  reader first saw the turn; budget about 10s from there.
 - \`autopilot\` — \`start\` (optionally with a \`profileId\`), \`stop\`, \`state\`.
   The autopilot plays unattended with the live profile; stop it before acting
   by hand.

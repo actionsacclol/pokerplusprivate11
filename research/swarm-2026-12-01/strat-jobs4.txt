@@ -1,0 +1,6 @@
+p_open30	{"id":"aggressive","reads":false,"env":{"__PROTO":{"openSize":3}}}	proto2
+p_open35	{"id":"aggressive","reads":false,"env":{"__PROTO":{"openSize":3.5}}}	proto2
+p_bbfloor19	{"id":"aggressive","reads":false,"env":{"__PROTO":{"bbVetoFloor":1.9}}}	proto2
+p_nobbprice	{"id":"aggressive","reads":false,"env":{"__PROTO":{"noBBPriceDefend":true}}}	proto2
+p_carryeq	{"id":"aggressive","reads":false,"env":{"__PROTO":{"carry":"eq"}}}	proto2
+p_mwev	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwCalled":"ev"}}}	proto3

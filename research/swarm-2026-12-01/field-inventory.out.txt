@@ -1,0 +1,58 @@
+total rows 1825; distinct ids 983
+
+by session-start appVersion (deduped on id, max hands):
+  (none)   sessions  563 hands 17341
+  1.5.0    sessions    2 hands 147
+  1.5.1    sessions    2 hands 199
+  1.6.0    sessions  111 hands 6065
+  1.7.0    sessions  179 hands 8317
+  1.8.0    sessions  107 hands 6082
+  2.5.0    sessions   15 hands 1844
+  2.7.0    sessions    2 hands 22
+  2.7.1    sessions    2 hands 0
+
+latest session start anywhere: 2026-11-28T23:21
+
+sessions starting after 2026-09-18T12:00Z, or on appVersion >= 2.6:
+  2026-09-30T18-24-53 2026-10-01T01:24..2026-10-01T01:29 v=2.7.0 hash=null mode=assistant user=folder:flippedpro hero=flippedpro site=null cur=null play=null blinds=null hands=0 dec=5 act=0 hs=0 rebuy=0 net=null src=raw:~/AppData/Roaming/Krypt Poker+/sessions
+  2026-09-30T18-29-08 2026-10-01T01:29..2026-10-01T01:52 v=2.7.0 hash=d0e2287f2632fb76 mode=autopilot? user=folder:flippedpro hero=flippedpro site=stake.us cur=sc play=false blinds=0.05/0.1 hands=22 dec=34 act=34 hs=23 rebuy=0 net=15.2 src=raw:~/AppData/Roaming/Krypt Poker+/sessions
+  2026-09-30T19-14-50 2026-10-01T02:14..2026-10-01T04:13 v=2.7.1 hash=null mode=assistant user=folder:flippedpro hero=flippedpro site=null cur=null play=null blinds=null hands=0 dec=262 act=0 hs=0 rebuy=0 net=null src=raw:~/AppData/Roaming/Krypt Poker+/sessions
+  2026-11-28T17-21-22 2026-11-28T23:21..2026-11-28T23:21 v=2.7.1 hash=null mode=assistant user=folder:flippedpro hero=flippedpro site=null cur=null play=null blinds=null hands=0 dec=1 act=0 hs=0 rebuy=0 net=null src=raw:~/AppData/Roaming/Krypt Poker+/sessions
+
+latest 12 session starts per source file:
+  export:krypt-poker-Alnsolis-2026-08-15T15-28-28.json: 31 sessions, 1061 hands, 2026-08-14T03:21 .. 2026-08-15T08:14, versions 
+  export:krypt-poker-Alnsolis-2026-08-16T22-50-11.json: 55 sessions, 1815 hands, 2026-08-14T03:21 .. 2026-08-16T22:26, versions 
+  export:krypt-poker-Alnsolis-2026-09-13T07-26-27 (1).json: 70 sessions, 3137 hands, 2026-09-10T01:35 .. 2026-09-13T07:16, versions 1.8.0,
+  export:krypt-poker-Alnsolis-2026-09-13T07-26-27.json: 70 sessions, 3137 hands, 2026-09-10T01:35 .. 2026-09-13T07:16, versions 1.8.0,
+  export:krypt-poker-Alnsolis-2026-09-16T01-36-55.json: 95 sessions, 5535 hands, 2026-09-10T01:35 .. 2026-09-16T00:40, versions 1.8.0,
+  export:krypt-poker-Alnsolis-2026-09-18T05-09-47.json: 110 sessions, 7379 hands, 2026-09-10T01:35 .. 2026-09-18T04:23, versions 1.8.0,,2.5.0
+  export:krypt-poker-AnteUp7899-2026-09-13T06-29-26.json: 10 sessions, 440 hands, 2026-09-12T10:24 .. 2026-09-13T02:08, versions 1.8.0
+  export:krypt-poker-AnteUp7899-2026-09-14T08-13-08.json: 6 sessions, 191 hands, 2026-09-14T03:56 .. 2026-09-14T07:53, versions 1.8.0
+  export:krypt-poker-Caba73-2026-08-13T21-03-47.json: 25 sessions, 366 hands, 2026-08-13T04:53 .. 2026-08-13T21:00, versions 
+  export:krypt-poker-Caba73-2026-08-15T04-15-26.json: 53 sessions, 1174 hands, 2026-08-13T04:53 .. 2026-08-14T23:53, versions 
+  export:krypt-poker-Caba73-2026-08-21T01-30-44.json: 65 sessions, 1625 hands, 2026-08-13T04:53 .. 2026-08-20T23:02, versions 
+  export:krypt-poker-CrapsCruz713-2026-08-15T05-01-24.json: 32 sessions, 1027 hands, 2026-08-12T06:32 .. 2026-08-14T22:27, versions 
+  export:krypt-poker-CrapsCruz713-2026-08-16T23-46-17.json: 44 sessions, 1484 hands, 2026-08-12T06:32 .. 2026-08-16T15:51, versions 
+  export:krypt-poker-eranfuh-2026-08-15T04-59-55.json: 29 sessions, 488 hands, 2026-08-13T03:03 .. 2026-08-15T04:53, versions 
+  export:krypt-poker-eranfuh-2026-08-17T00-20-26.json: 39 sessions, 1001 hands, 2026-08-13T03:03 .. 2026-08-16T21:11, versions 
+  export:krypt-poker-harrytides-2026-08-13T13-58-51.json: 28 sessions, 1004 hands, 2026-08-12T04:30 .. 2026-08-13T12:15, versions 
+  export:krypt-poker-harrytides-2026-08-15T14-18-22.json: 49 sessions, 2139 hands, 2026-08-12T04:30 .. 2026-08-15T11:18, versions 
+  export:krypt-poker-harrytides-2026-08-17T00-43-56.json: 61 sessions, 2691 hands, 2026-08-12T04:30 .. 2026-08-16T15:12, versions 
+  export:krypt-poker-harrytides-2026-08-21T01-52-42.json: 78 sessions, 3684 hands, 2026-08-12T04:30 .. 2026-08-18T12:15, versions ,1.6.0
+  export:krypt-poker-harrytides-2026-08-21T08-01-30.json: 82 sessions, 3931 hands, 2026-08-12T04:30 .. 2026-08-21T06:49, versions ,1.6.0
+  export:krypt-poker-harrytides-2026-08-24T07-10-27.json: 144 sessions, 6821 hands, 2026-08-12T04:30 .. 2026-08-24T05:54, versions ,1.6.0,1.7.0
+  export:krypt-poker-ModernMystic-2026-08-16T05-40-09.json: 18 sessions, 377 hands, 2026-08-15T19:40 .. 2026-08-16T05:38, versions 
+  export:krypt-poker-nonamesign2-2026-08-13T12-54-43.json: 26 sessions, 627 hands, 2026-08-12T06:18 .. 2026-08-13T12:38, versions 
+  export:krypt-poker-nonamesign2-2026-08-21T01-13-26.json: 69 sessions, 2449 hands, 2026-08-15T14:49 .. 2026-08-21T01:05, versions ,1.6.0
+  export:krypt-poker-ruirob-2026-08-13T21-37-19.json: 17 sessions, 561 hands, 2026-08-12T06:39 .. 2026-08-13T21:36, versions 
+  export:krypt-poker-tnofasho-2026-08-15T17-45-20.json: 6 sessions, 39 hands, 2026-08-14T06:23 .. 2026-08-14T23:58, versions 
+  export:krypt-poker-whaenth-2026-08-13T15-01-05.json: 31 sessions, 586 hands, 2026-08-12T16:16 .. 2026-08-13T20:33, versions 
+  export:krypt-poker-whaenth-2026-08-21T08-50-20.json: 58 sessions, 2619 hands, 2026-08-12T16:16 .. 2026-08-19T22:31, versions ,1.6.0
+  export:krypt-poker-xanntu-2026-08-21T01-22-34.json: 11 sessions, 455 hands, 2026-08-17T17:15 .. 2026-08-19T20:24, versions 1.6.0
+  export:krypt-poker-CrapsCrus713-2026-09-01T02-09-56.json: 13 sessions, 373 hands, 2026-08-21T17:36 .. 2026-08-30T01:23, versions 1.7.0
+  export:krypt-poker-eranfuh-2026-09-01T03-57-32.json: 91 sessions, 3589 hands, 2026-08-13T03:03 .. 2026-08-31T22:24, versions 
+  export:krypt-poker-MakeMMoney-2026-09-01T07-01-56.json: 96 sessions, 3461 hands, 2026-08-12T04:31 .. 2026-08-30T03:24, versions ,1.7.0
+  export:krypt-poker-nonamesign2-2026-09-01T06-11-31.json: 96 sessions, 3698 hands, 2026-08-15T14:49 .. 2026-08-31T12:48, versions ,1.6.0,1.7.0
+  raw:~/Desktop/1.7data: 38 sessions, 2324 hands, 2026-08-22T06:49 .. 2026-08-30T02:49, versions 1.7.0
+  raw:~/Desktop/data/sessions: 21 sessions, 253 hands, 2026-08-12T23:37 .. 2026-08-15T01:18, versions 
+  raw:~/AppData/Roaming/Krypt Poker+/sessions: 58 sessions, 1886 hands, 2026-08-09T06:10 .. 2026-11-28T23:21, versions ,1.5.0,1.5.1,1.8.0,2.7.0,2.7.1

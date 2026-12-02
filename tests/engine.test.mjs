@@ -900,3 +900,28 @@ test('the nuts stay the nuts however the range is built', () => {
 test('preflop has no board to read, so no betting range is built', () => {
   assert.equal(bettingRange({ villain: ARRIVING, hero: c('As Ks'), board: [], betToPot: 1, streetsToCome: 5 }), null);
 });
+
+// ── The dead button, as it was actually dealt (2026-12-01, Madison #1) ───────
+//
+// The chip sat on a player who was sitting out. The reader matched it to the
+// nearest seat *in the hand* — the next one round — so every position moved by
+// one: hero, posting the big blind, was "SB"; the seat that straddled was
+// "BB", and its 2bb read as a raise that pocket nines folded to. The reader
+// now names the seat from the client's own dealer-spot markup, in the hand or
+// not, and this rule counts back from there. These are the real seats.
+test('a button on a sitting-out seat leaves the blinds where they were posted', () => {
+  // Clockwise by the client's own seat numbers; values are the reader's indexes.
+  const ring = [1, 5, 2, 6, 8, 7, 3, 4, 0];
+  const dealt = [5, 6, 8, 7, 4, 0]; // 1 reserved, 2 sitting out (and holding the chip), 3 empty
+  const HERO = 8;
+  const right = posOf(ring, dealt, ring.indexOf(2));
+  assert.equal(right[6], 'SB', 'the seat that posted the small blind');
+  assert.equal(right[HERO], 'BB', 'hero posted the big blind');
+  assert.equal(right[7], 'UTG', 'the straddle sits under the gun');
+  assert.equal(right[5], 'BTN', 'the last seat in the hand before the chip acts last');
+  assert.equal(assignPositions(ring, dealt, ring.indexOf(2)).deadButton, true);
+  // What the nearest-dealt-seat guess produced: one seat round, for everybody.
+  const wrong = posOf(ring, dealt, ring.indexOf(6));
+  assert.equal(wrong[HERO], 'SB');
+  assert.equal(wrong[7], 'BB');
+});

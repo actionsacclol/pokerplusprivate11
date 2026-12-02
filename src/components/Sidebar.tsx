@@ -13,12 +13,14 @@ import {
   Terminal,
   Users,
   FlaskConical,
+  ScanEye,
 } from 'lucide-react';
 import { cls } from '../utils/format';
 
 export type RouteId =
   | 'table'
   | 'browser'
+  | 'vision'
   | 'autopilot'
   | 'cards'
   | 'players'
@@ -33,6 +35,7 @@ export type RouteId =
 const NAV: Array<{ id: RouteId; label: string; icon: typeof Spade }> = [
   { id: 'table', label: 'Table', icon: Spade },
   { id: 'browser', label: 'Browser', icon: Chrome },
+  { id: 'vision', label: 'Any Site', icon: ScanEye },
   { id: 'autopilot', label: 'Autopilot', icon: Bot },
   { id: 'cards', label: 'Cards', icon: Sparkles },
   { id: 'players', label: 'Players', icon: Users },

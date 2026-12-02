@@ -102,6 +102,26 @@ export function presetsFromLabels(labels: string[]): SizingPreset[] | null {
   return out.length ? out : null;
 }
 
+/**
+ * What a preset button puts in, as the street total ("raise to") in big
+ * blinds, or null when it cannot be priced (the all-in button, or a pot
+ * fraction with no pot read). The same arithmetic the mapper uses to choose a
+ * preset, so a client can be told what a button will bet before it is pressed.
+ */
+export function presetTargetBB(p: SizingPreset, potBB: number, toCallBB = 0): number | null {
+  if (typeof p.bb === 'number') return p.bb;
+  if (typeof p.potFraction === 'number' && potBB > 0) {
+    // Facing a bet the button is a raise: call it, then bet the fraction of
+    // the pot that call has just made. `potBB` is the displayed pot, which
+    // already contains the bet being answered.
+    return toCallBB > 0 ? toCallBB + p.potFraction * (potBB + toCallBB) : potBB * p.potFraction;
+  }
+  return null;
+}
+
+/** How close a preset must land to be clicked instead of typing. 0.2 = within 20%. */
+export const DEFAULT_PRESET_DRIFT = 0.2;
+
 export interface SizingAdvice {
   /** What to do, in the client's own words. */
   instruction: string;
@@ -142,6 +162,12 @@ export function describeSizing(
    * `exactBB` was the intent; the debit was the client's arithmetic.
    */
   toCallBB = 0,
+  /**
+   * The widest drift at which a preset is clicked rather than the amount
+   * typed. 0 types every size no preset hits exactly; Infinity always takes
+   * the nearest preset.
+   */
+  maxDrift = DEFAULT_PRESET_DRIFT,
 ): SizingAdvice {
   const list = presets ?? (street === 'preflop' ? STAKE_PREFLOP_PRESETS : STAKE_POSTFLOP_PRESETS);
   const exactBB = Number(sizeBB.toFixed(2));
@@ -168,14 +194,7 @@ export function describeSizing(
   let best: SizingPreset | null = null;
   let bestDrift = Infinity;
   for (const p of list) {
-    let target: number | null = null;
-    if (typeof p.bb === 'number') target = p.bb;
-    else if (typeof p.potFraction === 'number' && potBB > 0) {
-      // Facing a bet the button is a raise: call it, then bet the fraction of
-      // the pot that call has just made. `potBB` is the displayed pot, which
-      // already contains the bet being answered.
-      target = toCallBB > 0 ? toCallBB + p.potFraction * (potBB + toCallBB) : potBB * p.potFraction;
-    }
+    const target = presetTargetBB(p, potBB, toCallBB);
     if (target === null || target <= 0) continue;
     const drift = Math.abs(target - sizeBB) / sizeBB;
     if (drift < bestDrift) {
@@ -185,7 +204,9 @@ export function describeSizing(
   }
 
   const verb = action === 'BET' ? 'Bet' : 'Raise';
-  if (best && bestDrift <= 0.2) {
+  // 0.5% is the exact-match tolerance: a preset that lands on the number is
+  // the number, typed or clicked.
+  if (best && bestDrift <= Math.max(maxDrift, 0.005)) {
     return {
       instruction: `Click ${best.label}, then ${verb}.`,
       preset: best.label,

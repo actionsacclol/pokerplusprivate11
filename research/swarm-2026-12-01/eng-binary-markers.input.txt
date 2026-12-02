@@ -1,0 +1,10 @@
+{
+ "control (must be present: known 2.7.1 content)": ["wait_for_turn", "get_table", "krypt:bytecode-loader", "2.7.1", "session_summary", "configure_play"],
+ "2026-09-13 fixes": ["markFoldedByMissingCards", "size not dialable", "blindsCarried", "passiveInstead", "commitsStack"],
+ "2026-09-14 fixes": ["pricedToStack"],
+ "2026-09-18 / 2.6.1": ["sinceLastMs", "fieldSense"],
+ "2.7.0 (handoff 2026-09-28)": ["madeWithHoleCards", "on a paired board", "villainActed", "fundedBB", "matchedPotBB", "top-up during the hand", "startEffBB", "preflopRaises", "streetRaises", "DealtRingLock"],
+ "2.7.x MCP live play": ["needsOpen", "shouldSitBack", "askMinPotBB", "autoPlayed"],
+ "MCP fixes 2026-11-21 (expected ABSENT)": ["wait_for_change", "open_cards", "set_seat_state", "stop_all", "cancel_wait", "inspect_table_markup", "expectHandId", "expectTurnId", "STALE_TURN", "idempotencyKey", "maxDeviationPct", "failOnClamp", "foldDialog", "timerCandidates", "boardRows", "positionSource", "heroTurnSince", "presetOptions", "streetBetsBB", "schemaVersion", "leaseToken", "RESERVED"],
+ "Vision 2026-11-19..28 (expected ABSENT)": ["vision_status", "vision_play", "vision:autoDetect", "vision:status", "KryptVision", "Windows.Media.Ocr", "Any Site", "registerTile", "GlyphBook", "Adjust by hand"]
+}

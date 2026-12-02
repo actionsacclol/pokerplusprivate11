@@ -1,0 +1,5 @@
+2026-09-16T16-31-48 v=2.5.0: decisions 120; frame just before the decision shows st=ours: 29 (24.2%), shows another state: 13, no frame at seq-1: 78; first decision of a hand: 82, of which preceded by an 'ours' frame: 16
+2026-09-16T18-17-13 v=2.5.0: decisions 169; frame just before the decision shows st=ours: 41 (24.3%), shows another state: 20, no frame at seq-1: 108; first decision of a hand: 123, of which preceded by an 'ours' frame: 17
+2026-09-16T20-44-38 v=2.5.0: decisions 44; frame just before the decision shows st=ours: 13 (29.5%), shows another state: 4, no frame at seq-1: 27; first decision of a hand: 25, of which preceded by an 'ours' frame: 6
+2026-09-16T22-14-51 v=2.5.0: decisions 34; frame just before the decision shows st=ours: 6 (17.6%), shows another state: 1, no frame at seq-1: 27; first decision of a hand: 20, of which preceded by an 'ours' frame: 2
+2026-09-30T18-29-08 v=2.7.0: decisions 34; frame just before the decision shows st=ours: 6 (17.6%), shows another state: 4, no frame at seq-1: 24; first decision of a hand: 23, of which preceded by an 'ours' frame: 2

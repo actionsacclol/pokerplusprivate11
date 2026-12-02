@@ -33,6 +33,7 @@ import { describeSizing, presetsFromLabels } from '@shared/poker/sizing';
 import { commitsStack, passiveInstead, shoveStandsIn } from '@shared/stake/allin';
 import { looksLikePlayMoney, venueOf } from '@shared/stake/venue';
 import { settleLimits, startLimits, type LimitSettle } from '@shared/limits';
+import { ALONE_HALT_MS, ALONE_NOTICE_MS, AloneWatch, othersSeated } from '@shared/stake/alone';
 import {
   actionHumanize,
   breakDurationMs,
@@ -149,10 +150,87 @@ const TRANSPORT_GIVE_UP = 8;
  * is exactly the kind this app has been bitten by before.
  */
 function isTransportFailure(message: string): boolean {
-  return /not connected to the browser|session with given id not found|execution context was destroyed|cdp connection closed|target closed|websocket|inspected target navigated|none of the \d+ loaded frame/i.test(
+  // "Cannot find context with specified id" is the same event as "execution
+  // context was destroyed", reported by the call that was already in flight
+  // when the frame went away. It was missing here and ended runs on a blip.
+  return /not connected to the browser|session with given id not found|execution context was destroyed|cannot find context|cdp connection closed|target closed|websocket|inspected target navigated|none of the \d+ loaded frame/i.test(
     message,
   );
 }
+/** What the table showed after a press made through the screen reader. */
+interface ScreenActCheck {
+  /** landed: the spot moved on. not-landed: same spot, still hero's turn. mismatch: the chips that left are not the chips intended. */
+  status: 'landed' | 'not-landed' | 'mismatch' | 'unknown';
+  intendedBB: number;
+  /** Chips that left hero's stack, when both stacks were readable and the hand was still the same one. */
+  addedBB: number | null;
+  detail: string;
+}
+
+/**
+ * Look at the table after a click made by coordinate.
+ *
+ * The page reader presses real DOM buttons and knows what it pressed. The
+ * screen reader moves a mouse to a box and types into another, and until
+ * 2.8.0 reported success the moment the input was sent: a keystroke that went
+ * nowhere, an amount box that dropped the decimal point, a click that landed
+ * on a bar that had already changed — all of it came back `ok` and the loop
+ * marked the spot acted. This is the read that was missing. It cannot undo a
+ * wrong press; it can stop the loop from making a second one, and it can tell
+ * "nothing happened" from "something happened".
+ */
+async function confirmScreenAct(
+  before: DomTable,
+  heroCards: string[],
+  action: string,
+  intendedBB: number,
+  username: string,
+): Promise<ScreenActCheck> {
+  const hero0 = before.seats[before.heroIndex];
+  const until = Date.now() + 2500;
+  let last: DomTable | null = null;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 180));
+    try {
+      last = await stakeTable.read(username);
+    } catch {
+      last = null;
+    }
+    if (last) {
+      const hero = last.seats[last.heroIndex];
+      const sameHand = !!hero && hero.cards.join('') === heroCards.join('') && last.board.join('').startsWith(before.board.join(''));
+      const sameSpot =
+        sameHand &&
+        last.turn === 'ours' &&
+        last.board.length === before.board.length &&
+        last.potBB.toFixed(2) === before.potBB.toFixed(2) &&
+        last.toCallBB.toFixed(2) === before.toCallBB.toFixed(2);
+      if (!sameSpot) {
+        // Only while the pot is still on the table: once it has been pushed
+        // to somebody the stack no longer says what this action cost.
+        const comparable = sameHand && !!hero0 && before.heroStackReadable && last.heroStackReadable && last.potBB >= before.potBB - 0.01;
+        if (!comparable) return { status: 'landed', intendedBB, addedBB: null, detail: 'the spot moved on (stack not comparable)' };
+        const added = round2(Math.max(0, hero0!.stackBB - hero!.stackBB));
+        const over = added > intendedBB * 1.6 + 1.5;
+        const under = intendedBB > 3 && added < intendedBB * 0.4;
+        if (over || under) {
+          return {
+            status: 'mismatch',
+            intendedBB,
+            addedBB: added,
+            detail: `${action} was meant to put in ${intendedBB.toFixed(2)}bb and ${added.toFixed(2)}bb left the stack`,
+          };
+        }
+        return { status: 'landed', intendedBB, addedBB: added, detail: 'the spot moved on' };
+      }
+    }
+    if (Date.now() >= until) break;
+  }
+  return last
+    ? { status: 'not-landed', intendedBB, addedBB: null, detail: 'still our turn on the same spot 2.5s after the press' }
+    : { status: 'unknown', intendedBB, addedBB: null, detail: 'the table could not be read after the press' };
+}
+
 /**
  * Whether hero put in the last raise before the flop, for the hand in progress.
  *
@@ -394,10 +472,43 @@ const SETTLE_GRACE_MS = 4000;
  * it looked like when the Open prompt went unclicked.
  */
 let waitingOn = '';
+/** Screen sites: since when the action bar has been gone, and the last look for a "continue" prompt. */
+let screenBarGoneSince = 0;
+let lastContinueLook = 0;
+const CONTINUE_AFTER_MS = 4000;
+const CONTINUE_EVERY_MS = 5000;
+const aloneWatch = new AloneWatch();
 /** Consecutive passes where it was our turn and the cards would not read. */
 let faceDownPasses = 0;
 /** Consecutive passes where it was our turn and no action bar was found. */
 let noButtonPasses = 0;
+/**
+ * Screen reader only: consecutive passes on our turn with a read the app will
+ * not act on (an unnamed card, a price it cannot work out).
+ *
+ * The page reader halts on the first of these, because on Stake they mean the
+ * reader is broken. Read off the screen they mostly mean a card nobody has
+ * named yet, or a hand joined halfway — normal on the first hands at a new
+ * site — and a halt there ended every first session before it started. So the
+ * screen reader looks again for a moment, then passes the turn as cheaply as
+ * the bar allows (check, else fold) and plays on, and only stops when it has
+ * had to do that hand after hand.
+ */
+let screenDoubtPasses = 0;
+/** When the current run of doubtful passes began. */
+let screenDoubtSince = 0;
+/** Turns passed that way since the last turn actually played. */
+let screenSafePasses = 0;
+const SCREEN_DOUBT_PASSES = 4;
+/**
+ * How long to look again before passing the turn. Longer for an unnamed card:
+ * that is the user naming it on the Any Site page mid-hand, and the hand is
+ * then played properly. Both stay inside a normal turn clock (14 s on Stake,
+ * 15-30 s on most clients).
+ */
+const SCREEN_DOUBT_MS_CARD = 8_000;
+const SCREEN_DOUBT_MS_OTHER = 2_500;
+const SCREEN_SAFE_PASS_LIMIT = 12;
 /**
  * Consecutive passes with no seat carrying the configured table name.
  *
@@ -515,6 +626,9 @@ function halt(kind: AutopilotStop['kind'], message: string): void {
     settlePendingAt = 0;
   }
   stopReason = { kind, message, at: Date.now() };
+  // A screen run's stop goes in the site journal too: a report is read from
+  // the journal first, and without this the run just went quiet there.
+  stakeTable.screenJournal('autopilot-stop', { stop: kind, message, handsPlayed, actionsTaken }, kind !== 'manual');
   running = false;
   pausedUntil = 0;
   if (timer) {
@@ -535,6 +649,9 @@ function halt(kind: AutopilotStop['kind'], message: string): void {
   if (kind !== 'manual' && kind !== 'stop-win' && kind !== 'hand-limit' && kind !== 'time-limit') {
     void recorder.snapshot(kind, { message }, lastTable, stakeTable.screenshot);
   }
+  // The screen reader's tallies for the run — reads, failures, which boxes
+  // would not read — while the session is still open to take them.
+  stakeTable.flushReaderStats('session end');
   recorder.stop({ reason: message, kind });
 
   // Close the run's row with the tallies as they stand. Before recorder.stop()
@@ -693,13 +810,18 @@ export async function start(): Promise<StartResult> {
   sumResultBB = 0;
   lastDriftWarnBB = 0;
   settlePendingAt = 0;
+  screenBarGoneSince = 0;
+  lastContinueLook = 0;
   prevPass = null;
   potCredit = 0;
   potCreditAt = 0;
   seatLastStack.clear();
+  aloneWatch.reset();
   waitingOn = '';
   faceDownPasses = 0;
   noButtonPasses = 0;
+  screenDoubtPasses = 0;
+  screenSafePasses = 0;
   dealPromptsAnswered = 0;
   preflopSpots = 0;
   preflopFolds = 0;
@@ -754,7 +876,7 @@ export async function start(): Promise<StartResult> {
   // stake.com pool together despite different rake caps and different pools,
   // and Gold Coin play money enters the dataset as though it were real.
   const conn = stakeTable.connectionState();
-  const venue = venueOf(conn.pageUrl, conn.frameUrl);
+  const venue = venueOf(conn.pageUrl, conn.frameUrl, await stakeTable.walletMarker());
   const shapeSaysPlayMoney = looksLikePlayMoney(
     table.bigBlind,
     table.seats.filter((s) => s.dealtIn).map((s) => s.stackBB),
@@ -775,20 +897,22 @@ export async function start(): Promise<StartResult> {
     });
   }
 
-  // Stay at micro. Measured across the fleet's 1,020 opponent profiles the
-  // pool gets tougher with every step up — fish are 6.2% of hands at
-  // 0.01/0.02, 4.4% at 0.05/0.1, 2.3% at 0.1/0.2 and none at 0.5/1 — while
-  // the rake in big blinds is nearly flat until 0.5/1. Every measured edge this
-  // bot has was measured at the bottom. A note, not a block: the table is the
-  // user's to choose, but they should choose it knowing this.
+  // Measured across the fleet's 1,020 opponent profiles the pool gets tougher
+  // with every step up — fish are 6.2% of hands at 0.01/0.02, 4.4% at
+  // 0.05/0.1, 2.3% at 0.1/0.2 and none at 0.5/1 — while the rake in big blinds
+  // is nearly flat until 0.5/1. The fleet's own RESULTS lean the other way
+  // (better at 0.05/0.1 and above, ±59 on +68), which is what the Autopilot
+  // page's Stakes card says. The two used to be stated as opposite verdicts in
+  // two places; this note now gives the pool fact and says the question is
+  // open, which is all the evidence supports. A note, not a block.
   const realBB = venue.playMoney === true || shapeSaysPlayMoney ? null : table.bigBlind;
   if (realBB !== null && Number.isFinite(realBB) && realBB > 0.02) {
     note({
       kind: 'read',
-      headline: `This is a ${table.smallBlind ?? realBB / 2}/${realBB} table — the bot is tuned for 0.01/0.02`,
+      headline: `This is a ${table.smallBlind ?? realBB / 2}/${realBB} table — the pool is tougher above 0.01/0.02`,
       detail: [
-        'the opponent pool gets measurably tougher at every stake above the lowest, and the rake per big blind barely falls',
-        'every measured edge this bot has was measured at 0.01/0.02; above it the numbers are unproven at best',
+        'loose-passive players are 6.2% of hands dealt at 0.01/0.02, 4.4% at 0.05/0.1 and 2.3% at 0.1/0.2, and the rake per big blind barely falls',
+        'recorded results lean the other way but not firmly — which stake is best is an open question (see Stakes on the Autopilot page)',
       ],
       tone: 'warn',
     });
@@ -801,8 +925,18 @@ export async function start(): Promise<StartResult> {
     blinds: `${table.smallBlind}/${table.bigBlind}`,
     chipsPerBB: table.chipsPerBB,
     site: venue.site,
+    // How the table is being read: 'page' is the Stake DOM reader, 'screen' is
+    // the Any Site reader. A screen session has no URL to name its site, so it
+    // used to be recorded as site 'unknown' with the same strategyHash as a
+    // Stake session and nothing to tell the two apart in a fleet round.
+    reader: stakeTable.viaScreen() ? 'screen' : 'page',
+    // The screen reader's own account of the site: window title, how complete
+    // the profile is, whether it can tell whose turn it is. Null on the page reader.
+    screenSite: stakeTable.screenSite(),
     currency: venue.currency,
     currencyVia: venue.currencyVia,
+    // The page's currency switch, verbatim, so a wrong call can be traced.
+    walletMarker: venue.walletMarker ?? null,
     // Either signal is enough to keep the hands out of a real-money cohort.
     playMoney: venue.playMoney === true || shapeSaysPlayMoney ? true : venue.playMoney,
     playMoneyByShape: shapeSaysPlayMoney,
@@ -1623,7 +1757,12 @@ async function tick(): Promise<void> {
     // cards". That holds wherever the client chooses to draw them.
     // Either signal is enough: the prompt is on screen, or the cards cannot be
     // read. Neither one alone has proved reliable on this client.
-    if ((table.openButton !== null || !heroCardsReadable(table)) && settings.autoOpenCards) {
+    // A screen-read site has no Open prompt unless one was read on it: an
+    // unnamed card there is a card to name, and asking for the prompt anyway
+    // journalled a refused "OPEN" press every few seconds (247freepoker, live
+    // 2026-12-02).
+    const mayOpen = table.openButton !== null || (!heroCardsReadable(table) && !stakeTable.viaScreen());
+    if (mayOpen && settings.autoOpenCards) {
       if (await stakeTable.clickOpen(actionHumanize(cfg.humanize, rng))) {
         table = await stakeTable.read(settings.tableUsername);
       }
@@ -1638,9 +1777,31 @@ async function tick(): Promise<void> {
       table = await stakeTable.read(settings.tableUsername);
     }
 
+    // ── Is there anybody to play? ─────────────────────────────────────────
+    //
+    // The page reader only: a screen-read site that cannot read its opponents'
+    // names would look empty while a full ring played on.
+    let aloneNotice: string | null = null;
+    if (!stakeTable.viaScreen()) {
+      const alone = aloneWatch.observe(othersSeated(table.seats), Date.now());
+      if (alone.halt) {
+        halt(
+          'table-empty',
+          `Nobody else has sat at this table for ${Math.round(ALONE_HALT_MS / 60000)} minutes, so there is no game to wait for — stopping. Nothing was lost; start again at a table with players.`,
+        );
+        return;
+      }
+      // Said, not acted on: the rest of this pass — the hand that just ended
+      // being counted and settled, money moving between hands — still runs.
+      if (alone.aloneMs >= ALONE_NOTICE_MS) {
+        const left = Math.max(1, Math.ceil((ALONE_HALT_MS - alone.aloneMs) / 60000));
+        aloneNotice = `Alone at the table — waiting for players (stops in about ${left} min).`;
+      }
+    }
+
     // ── Is there anything to do? ──────────────────────────────────────────
     if (table.turn !== 'ours') {
-      waitingOn = heroCardsReadable(table) ? 'Waiting for your turn.' : 'Turning your cards over.';
+      waitingOn = aloneNotice ?? (heroCardsReadable(table) ? 'Waiting for your turn.' : 'Turning your cards over.');
       // A hand ending is the only reliable place to count one. Counted here,
       // but NOT settled here: the client pays the pot a read or two after the
       // table first shows `no-hand`, so the books stay open under a grace
@@ -1689,6 +1850,29 @@ async function tick(): Promise<void> {
         }
       }
 
+      // Some casual clients stop after every hand until somebody clicks
+      // ("Press anywhere to continue" on 247freepoker): nothing else would ever
+      // deal the next hand. Looked for only once the bar has been gone a while,
+      // and not often — it is a window read by Windows OCR.
+      if (stakeTable.viaScreen() && !pausedUntil) {
+        const now = Date.now();
+        if (table.buttons.length) screenBarGoneSince = 0;
+        else if (!screenBarGoneSince) screenBarGoneSince = now;
+        else if (now - screenBarGoneSince >= CONTINUE_AFTER_MS && now - lastContinueLook >= CONTINUE_EVERY_MS) {
+          lastContinueLook = now;
+          try {
+            const clicked = await stakeTable.screenContinue();
+            if (clicked) {
+              logger.info(`[autopilot] screen: clicked "${clicked}" to deal the next hand`);
+              recorder.write('observation', { what: 'continue-click', text: clicked });
+              screenBarGoneSince = 0;
+            }
+          } catch (err) {
+            logger.warn(`[autopilot] screen: could not click the continue prompt — ${(err as Error).message}`);
+          }
+        }
+      }
+
       // Nothing to decide, so this is where a cursor exists. Not during a
       // break — somebody who has got up from the desk is not moving the mouse.
       if (!pausedUntil) {
@@ -1709,7 +1893,9 @@ async function tick(): Promise<void> {
     // is the reveal animation; a lot of it is a prompt nobody is going to click,
     // and spinning silently on that is exactly how this looked like it had
     // simply stopped working.
-    if (!heroCardsReadable(table)) {
+    // A card the screen reader has not been taught reads as unknown, not as a
+    // card back; that goes to the pass-the-turn path below, not to this one.
+    if (!heroCardsReadable(table) && !(stakeTable.viaScreen() && table.unknownCards > 0)) {
       faceDownPasses++;
       waitingOn = 'Your cards are still face down.';
       if (faceDownPasses >= 5) {
@@ -1748,7 +1934,66 @@ async function tick(): Promise<void> {
     }
     noButtonPasses = 0;
 
+    // A new screen-read site whose turn cannot be told yet: watching, not
+    // pressing. The reader learns the rule by itself the first time it sees the
+    // buttons arrive after the others have acted (turnLearn.ts); until then a
+    // press would be refused, and refused presses end the run.
+    if (stakeTable.viaScreen() && !stakeTable.screenCanPress()) {
+      waitingOn =
+        "Learning this site: play this turn yourself. Once the app has seen the buttons appear for your turn after the others act, it starts pressing them.";
+      return;
+    }
+
     // ── Refuse anything doubtful ──────────────────────────────────────────
+    // On a screen-read site a doubtful read looks again for a moment, then
+    // passes the turn as cheaply as the bar allows (see screenDoubtPasses).
+    // Returns true when it has dealt with this pass.
+    const screenDoubt = async (why: string, isCard: boolean): Promise<boolean> => {
+      if (!stakeTable.viaScreen()) return false;
+      if (screenDoubtPasses++ === 0) screenDoubtSince = Date.now();
+      const waitMs = isCard ? SCREEN_DOUBT_MS_CARD : SCREEN_DOUBT_MS_OTHER;
+      if (screenDoubtPasses < SCREEN_DOUBT_PASSES || Date.now() - screenDoubtSince < waitMs) {
+        waitingOn = `Looking again: ${why}`;
+        return true;
+      }
+      screenDoubtPasses = 0;
+      if (++screenSafePasses > SCREEN_SAFE_PASS_LIMIT) {
+        halt('bad-read', `Passed ${SCREEN_SAFE_PASS_LIMIT} turns in a row without being able to play them. Last reason: ${why}`);
+        return true;
+      }
+      const canCheck = table.buttons.some((b) => CHECK_RE.test(b) || CALL_ZERO_RE.test(b));
+      const answer = await stakeTable.act({
+        action: canCheck ? 'CHECK' : 'FOLD',
+        preset: null,
+        amount: null,
+        dryRun: false,
+        human: actionHumanize(cfg.humanize, rng),
+      });
+      logger.warn(`[autopilot] screen: ${canCheck ? 'checked' : 'folded'} a turn it could not play (${why}) — ${answer.ok ? 'done' : answer.message}`);
+      lastAction = `${canCheck ? 'CHECK' : 'FOLD'} — could not play this turn`;
+      note({
+        kind: 'skip',
+        headline: canCheck ? 'Checked a turn it could not read' : 'Folded a turn it could not read',
+        detail: [why, `${screenSafePasses} of ${SCREEN_SAFE_PASS_LIMIT} in a row before stopping`],
+        tone: 'warn',
+      });
+      recorder.write('observation', { what: 'screen-safe-pass', action: canCheck ? 'CHECK' : 'FOLD', why, ok: answer.ok, message: answer.message });
+      stakeTable.screenJournal(
+        'safe-pass',
+        { action: canCheck ? 'CHECK' : 'FOLD', why, ok: answer.ok, message: answer.message, inARow: screenSafePasses, limit: SCREEN_SAFE_PASS_LIMIT },
+        true,
+      );
+      push();
+      return true;
+    };
+
+    if (table.unknownCards > 0 || table.blocking) {
+      const why =
+        table.unknownCards > 0
+          ? `${table.unknownCards} card(s) on screen have not been named yet — name them on the Any Site page`
+          : (table.blocking as string);
+      if (await screenDoubt(why, table.unknownCards > 0)) return;
+    }
     if (table.unknownCards > 0) {
       halt('unknown-card', `${table.unknownCards} card face(s) not in the card book. Teach them on the Cards page.`);
       return;
@@ -1760,10 +2005,12 @@ async function tick(): Promise<void> {
 
     const hero = table.seats.find((s) => s.hero);
     if (!hero || hero.cards.length !== 2) {
+      if (await screenDoubt('could not read both of your hole cards', true)) return;
       halt('bad-read', 'Could not read both of your hole cards.');
       return;
     }
     if (table.potBB <= 0) {
+      if (await screenDoubt('the pot reads as zero', false)) return;
       halt('bad-read', 'The pot reads as zero, so pot odds would be meaningless.');
       return;
     }
@@ -1773,6 +2020,9 @@ async function tick(): Promise<void> {
       // the warnings said the opposite in the same breath, which is a worse
       // place to start than no message at all.
       const seated = table.seats.filter((s) => !s.empty).length;
+      // Through the screen the button may simply not have been found yet: the
+      // reader keeps searching for it (vision maybeFindDealer).
+      if (await screenDoubt('the dealer button has not been found yet, so your position is unknown', false)) return;
       halt(
         'bad-read',
         `Could not work out your position. ${table.dealtIn} of ${seated} seat(s) read as being in the hand. ` +
@@ -1780,6 +2030,9 @@ async function tick(): Promise<void> {
       );
       return;
     }
+
+    screenDoubtPasses = 0;
+    screenSafePasses = 0;
 
     // The same card in two places is a misread, and it is the quietest failure
     // this pipeline has: the equity simulator will not deal from a deck missing
@@ -1862,6 +2115,11 @@ async function tick(): Promise<void> {
       villainCalledPreflop: spot.villainCalledPreflop,
       facingPreflopRaise: spot.facingPreflopRaise,
       readConfidence: round3(spot.readConfidence),
+      // Screen reads only: how the bets were found (stack changes since the
+      // street began: quiet / carried / blinds / street) and what started the
+      // hand. A wrong price is otherwise invisible in the record — hero's
+      // small blind missing from 247's ledger was traced by hand (2026-12-02).
+      screenLedger: stakeTable.screenLedger(),
       // What the hand had already cost when this decision was made. The
       // commitment gate keys on it, so a replay without it replays a
       // different gate.
@@ -2029,11 +2287,39 @@ async function tick(): Promise<void> {
     // two honest answers — press the All-In if the size it wanted *was* the
     // stack, or drop to the passive line. Never a shove nobody asked for.
     let oneClickShove = false;
+    let confirmStep = false;
     if (action === 'BET' || action === 'RAISE' || action === 'ALL-IN') {
       // A preset picked out of the fallback list is a label the page never
       // rendered, so `onScreen` being null disqualifies it however good the fit.
       const sizeable = (sizing.preset !== null && onScreen !== null) || table.hasBetInput;
-      if (!sizeable) {
+      // A screen-read client whose Raise opens a panel (slider and confirm):
+      // nothing on the bar sizes the raise, but pressing Raise and then the
+      // panel's confirm makes one at the client's minimum. Taken only when that
+      // minimum is close to what the solver chose (an open to 2.5bb against a
+      // 2bb minimum); a 3-bet or a pot-sized bet made at the minimum is another
+      // bet altogether, and goes to the passive line below instead.
+      const minTo = screenMinRaiseToBB(action, table);
+      if (
+        !sizeable &&
+        stakeTable.viaScreen() &&
+        action !== 'ALL-IN' &&
+        minTo !== null &&
+        table.buttons.some((b) => RAISE_RE.test(b)) &&
+        plannedSizeBB >= minTo * 0.75 &&
+        plannedSizeBB <= minTo * SCREEN_MIN_RAISE_STRETCH &&
+        minTo < hero.stackBB * 0.5
+      ) {
+        confirmStep = true;
+        sizing = {
+          instruction: `Press ${action === 'BET' ? 'Bet' : 'Raise'}, then the confirm on its panel — the client's minimum, ${minTo.toFixed(1)}bb.`,
+          preset: null,
+          drift: Number(((minTo - plannedSizeBB) / plannedSizeBB).toFixed(3)),
+          exactBB: Number(minTo.toFixed(2)),
+        };
+        logger.info(
+          `[autopilot] screen: no way to size on the bar — making the ${action.toLowerCase()} at the client's minimum (${minTo.toFixed(1)}bb, wanted ${plannedSizeBB.toFixed(1)}bb)`,
+        );
+      } else if (!sizeable) {
         // The bar's own All-In is the one with a price on it. A bare "All-In"
         // among the presets is a slider control that sets the amount to maximum
         // and still wants a confirm behind it, so it is not this — and with one
@@ -2328,8 +2614,9 @@ async function tick(): Promise<void> {
       // Still null for a one-click shove: that button carries its own price and
       // there is nowhere to put a number, so handing one over would only send
       // the click looking for a box that is not there.
-      amount: oneClickShove ? null : Number((exactBB * table.chipsPerBB).toFixed(2)),
+      amount: oneClickShove || confirmStep ? null : Number((exactBB * table.chipsPerBB).toFixed(2)),
       allInIsOneClick: oneClickShove,
+      confirmStep,
       dryRun: false,
       // The price is at or past everything behind, so calling *is* the shove
       // and the client may only be offering it under that name. Decided above,
@@ -2529,6 +2816,36 @@ async function tick(): Promise<void> {
       return;
     }
 
+    // Through the screen reader a press that "worked" has only been sent. See
+    // what the table did with it before calling the spot played.
+    let screenCheck: ScreenActCheck | null = null;
+    if (stakeTable.viaScreen()) {
+      const heroBetBB = hero.betBB ?? 0;
+      const intendedBB =
+        action === 'FOLD' || action === 'CHECK'
+          ? 0
+          : action === 'CALL'
+            ? Math.min(table.toCallBB, table.heroStackBB)
+            : Math.max(0, (oneClickShove || action === 'ALL-IN' ? table.heroStackBB + heroBetBB : exactBB) - heroBetBB);
+      screenCheck = await confirmScreenAct(table, hero.cards, action, round2(intendedBB), settings.tableUsername);
+      recorder.write('observation', { what: 'act-check', street: decision.street, action, clicked: outcome.clicked, ...screenCheck });
+      if (screenCheck.status === 'not-landed') {
+        if (++clickFailures < CLICK_GIVE_UP) {
+          logger.warn(`[autopilot] pressed ${outcome.clicked.join(' → ')} but the table did not move (attempt ${clickFailures} of ${CLICK_GIVE_UP}) — looking again`);
+          waitingOn = 'Pressed, but the table did not move. Looking again.';
+          push();
+          return;
+        }
+        note({ kind: 'act', headline: 'The press did not register', detail: [screenCheck.detail], tone: 'bad' });
+        halt(
+          'action-failed',
+          `Pressed ${outcome.clicked.join(' → ')} ${CLICK_GIVE_UP} times and the table never moved. ` +
+            'The boxes on the Any Site page may no longer sit on the buttons — run Detect again.',
+        );
+        return;
+      }
+    }
+
     clickFailures = 0;
     actedSignature = signature;
     actionsTaken++;
@@ -2625,6 +2942,18 @@ async function tick(): Promise<void> {
         `(${think.kind} ${think.ms}ms${think.kind === 'normal' ? `, marginality ${think.marginality.toFixed(2)}` : ''}` +
         `${tiltHandsLeft > 0 ? `, rattled ${tiltHandsLeft} more` : ''}) — ${mix.note}`,
     );
+    // The action is on the record above either way. If the chips that left are
+    // not the chips that were meant to, the reader and the table disagree about
+    // what a press does, and the next press is not one to make unattended.
+    if (screenCheck?.status === 'mismatch') {
+      note({ kind: 'act', headline: 'The table did not do what was pressed', detail: [screenCheck.detail], tone: 'bad' });
+      halt(
+        'action-failed',
+        `${screenCheck.detail}. Stopping so the rest of this hand is yours to play — check the amount box and the ` +
+          'stakes on the Any Site page before starting again.',
+      );
+      return;
+    }
     push();
   } catch (err) {
     const message = (err as Error).message ?? String(err);
@@ -2710,6 +3039,28 @@ function availableAction(
  * `why` completes the sentence "wanted to raise but …", so the console says what
  * the client was actually doing rather than only that the line changed.
  */
+/** How far over the client's minimum a wanted size may be and still be made at the minimum. */
+const SCREEN_MIN_RAISE_STRETCH = 1.5;
+
+/**
+ * The smallest legal raise-to (or bet) on a screen-read table, in big blinds:
+ * the biggest bet in front plus the last raise's size, never less than a big
+ * blind. The last raise's size is the gap between the two biggest bets, which
+ * is right for an unopened pot (1bb over 0.5 → 2bb), limps (1 over 1 → 2bb)
+ * and an open (2.5 over 1 → 4bb). Null when the bets are not known.
+ */
+function screenMinRaiseToBB(action: string, table: DomTable): number | null {
+  const bets = table.seats.filter((s) => !s.empty).map((s) => s.betBB ?? 0);
+  if (bets.some((b) => !Number.isFinite(b))) return null;
+  const sorted = [...bets].sort((a, b) => b - a);
+  const top = sorted[0] ?? 0;
+  if (action === 'BET') return 1;
+  // A raise with nothing in front to raise: the bets were not read.
+  if (top <= 0) return null;
+  const inc = Math.max(top - (sorted[1] ?? 0), 1);
+  return top + inc;
+}
+
 // `passiveInstead` — the passive line to take when an aggressive action cannot
 // be made at the size the solver chose — lives in `@shared/stake/allin` now,
 // beside the two other stack-commitment rules and under test.

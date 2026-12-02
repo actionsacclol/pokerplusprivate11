@@ -30,8 +30,8 @@ export interface SimConfig {
    * The house's cut at the simulated table. Defaults to the measured
    * structure; pass `NO_RAKE` to reproduce the pre-2026-09-13 simulator.
    *
-   * `simulate` copies this onto both heroes, so the strategy under test always
-   * prices against the same house the table charges.
+   * This is what the TABLE takes. Whether a hero prices it is that hero's own
+   * `rakeAware` (default off, as the app plays).
    */
   rake?: RakeRule;
   /** Hero's stack at the start of every hand (auto top-up), in big blinds. */
@@ -329,22 +329,34 @@ export class Simulation {
     this.seatRng = makeRng(hashSeed(cfg.seed, 0, 5));
     // Eight villains are kept seated; a hand deals the first n−1 of them.
     this.table = samplePopulation(cfg.stake, 8, this.tableRng, cfg.poolFilter);
-    // By default both heroes price against whatever the table charges, so a
-    // comparison is never a rake-aware strategy measured at a rake-free table
-    // or the reverse.
+    // The default hero is the one the app ships: it prices no rake at a table
+    // that charges it, and it has no opponent reads. Until 2026-12-01 the
+    // default was the opposite on both counts (rake-aware, perfect reads),
+    // which is a different bot — measured at −7.4 ±5.1 bb/100 from the shipped
+    // one on paired deals — so every comparison was between two strategies
+    // nobody runs.
     //
-    // A hero config MAY override it, and that is not a footgun but the point:
-    // "does pricing for the rake actually help, at a table that charges it"
-    // is a real question, and answering it needs one hero that knows about the
-    // house and one that does not, both sat at the same raked table.
-    const rake = cfg.rake ?? MEASURED_RAKE;
-    // Both heroes share one reads map: they play the same deals against the
-    // same table, so giving them different histories of it would make the
+    // Each is an explicit opt-in per hero, and that is the point rather than a
+    // footgun: "does pricing for the rake help at a table that charges it" and
+    // "what is a read worth" are real questions, and answering them needs one
+    // hero with and one without, both sat at the same table.
+    const tableRake = cfg.rake ?? MEASURED_RAKE;
+    // Heroes that do use reads share one map: they play the same deals against
+    // the same table, so giving them different histories of it would make the
     // duplicate comparison a comparison of two different opponents.
-    this.heroA = makeHeroActor({ rake, reads: this.reads, ...cfg.hero }, hashSeed(cfg.seed, 11));
-    // The B hero gets the same engine seeds: equity sampling noise must not be
-    // the thing that separates two strategies on a duplicate deal.
-    this.heroB = cfg.heroB ? makeHeroActor({ rake, reads: this.reads, ...cfg.heroB }, hashSeed(cfg.seed, 11)) : null;
+    const seat = (h: HeroConfig) =>
+      makeHeroActor(
+        {
+          ...h,
+          rake: h.rake ?? (h.rakeAware ? tableRake : undefined),
+          reads: h.reads !== undefined ? h.reads : h.useReads ? this.reads : null,
+        },
+        // Both heroes get the same engine seeds: equity sampling noise must not
+        // be the thing that separates two strategies on a duplicate deal.
+        hashSeed(cfg.seed, 11),
+      );
+    this.heroA = seat(cfg.hero);
+    this.heroB = cfg.heroB ? seat(cfg.heroB) : null;
   }
 
   get done(): number {

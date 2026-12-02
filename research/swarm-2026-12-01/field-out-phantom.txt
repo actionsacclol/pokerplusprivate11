@@ -1,0 +1,29 @@
+2.5.0 2026-09-16T16-31-48 n=57 win>=20 with committed<=1: result=49.5 committed=1 stack=93.5 maxPot=65.5 allin=true dec=[p:RAISE43] | history hero deltas H56:0(award) H57:0(award) | prev hand result=0 
+2.5.0 2026-09-16T18-17-13 n=95 win>=20 with committed<=1: result=33 committed=0 stack=49 maxPot=26.5 allin=true dec=[p:RAISE16] | history hero deltas H94:-0.5(award) H95:33(award) | prev hand result=-0.5 
+1.8.0 2026-09-10T12-52-49 n=8 fold-only booked a win: result=73 committed=0.5 stack=100 maxPot=7 allin=false dec=[p:FOLD] | history hero deltas H7:-69.5(award) H8:73(award) | prev hand result=-69.5 
+1.8.0 2026-09-10T17-26-15 n=24 fold-only booked a win: result=35.5 committed=0 stack=100 maxPot=30.5 allin=false dec=[p:FOLD] | history hero deltas H23:-16(award) H24:35.5(award) | prev hand result=-16 
+1.8.0 2026-09-11T14-24-30 n=58 win>=20 with committed<=1: result=129 committed=1 stack=231 maxPot=229 allin=true dec=[p:RAISE101] | history hero deltas H57:0(award) H58:129(award) | prev hand result=0 
+1.8.0 2026-09-11T19-32-14 n=20 fold-only booked a win: result=21.5 committed=0 stack=100 maxPot=135 allin=false dec=[p:FOLD] | history hero deltas H20:-0.5(award) H21:21.5(award) | prev hand result=-0.5 
+1.8.0 2026-09-12T02-07-35 n=20 fold-only booked a win: result=6.5 committed=1 stack=100 maxPot=26 allin=false dec=[p:FOLD] | history hero deltas H19:0(award) H20:6.5(award) | prev hand result=0 
+1.8.0 2026-09-12T18-50-07 n=15 win>=20 with committed<=1: result=79.5 committed=1 stack=168.5 maxPot=621 allin=false dec=[p:RAISE88] | history hero deltas H16:-2.5(award) H17:79.5(award) | prev hand result=-2.5 
+1.8.0 2026-09-14T23-31-36 n=60 fold-only booked a win: result=61.5 committed=1 stack=100 maxPot=310.5 allin=false dec=[p:FOLD] | history hero deltas H60:5.5(award) H61:61.5(award) | prev hand result=5.5 
+2.5.0 2026-09-16T03-25-15 n=16 fold-only booked a win: result=12.5 committed=0 stack=100 maxPot=6.5 allin=false dec=[p:FOLD] | history hero deltas H15:0(award) H16:12.5(award) | prev hand result=0 
+2.5.0 2026-09-17T14-17-46 n=289 win>=20 with committed<=1: result=41.5 committed=1 stack=99 maxPot=3 allin=false dec=[p:CHECK f:CHECK t:CHECK r:CHECK] | history hero deltas H290:0(award) H291:41.5(award) | prev hand result=0 
+{
+ "2.5.0 win>=20 with committed<=1": {
+  "n": 3,
+  "bb": 124
+ },
+ "1.8.0 fold-only booked a win": {
+  "n": 5,
+  "bb": 198
+ },
+ "1.8.0 win>=20 with committed<=1": {
+  "n": 2,
+  "bb": 208.5
+ },
+ "2.5.0 fold-only booked a win": {
+  "n": 1,
+  "bb": 12.5
+ }
+}

@@ -643,10 +643,21 @@ export class HandHistoryBuilder {
     });
     // Blinds already in front at the deal are posts, and the first read of
     // the hand carries them.
+    //
+    // Only up to a big blind, though. Since 2.7.0 the hand does not open until
+    // cards are seen, and a hero who is first to act can have clicked before
+    // that read arrives — so the first read of the hand carried a 2.5bb open,
+    // and it was written down as "POST 2.5" followed by a CHECK. Three of
+    // hero's five opens in the one 2.7.0 session on record went that way,
+    // which is hero's own PFR gone from the history. Chips beyond a blind at
+    // the deal are an action: the blind part (if the seat is a blind) is the
+    // post, the rest is a raise or a call.
     const seen = [...dealt].sort((a, b) => a.index - b.index);
+    const early: typeof seen = [];
     for (const s of seen) {
       const st = this.seats.get(s.index)!;
-      if (s.betBB > EPS) {
+      const blindPart = s.betBB > 1 + EPS ? (s.position === 'BB' ? 1 : s.position === 'SB' ? 0.5 : 0) : s.betBB;
+      if (blindPart > EPS) {
         out.push({
           kind: 'act',
           hand: this.handNo,
@@ -655,19 +666,53 @@ export class HandHistoryBuilder {
           seat: s.index,
           name: s.name,
           action: 'POST',
-          amountBB: round2(s.betBB),
-          toBB: round2(s.betBB),
+          amountBB: round2(blindPart),
+          toBB: round2(blindPart),
           potBB: 0,
           thinkMs: null,
           sinceLastMs: null,
           via: 'chips',
         });
-        st.streetBet = s.betBB;
-        if (s.betBB > this.maxBet) this.maxBet = s.betBB;
+        st.streetBet = blindPart;
+        if (blindPart > this.maxBet) this.maxBet = blindPart;
       }
+      if (s.betBB > 1 + EPS) early.push(s);
       if (s.folded) st.folded = true;
       if (s.active) st.activeSince = t.at;
       st.badge = s.lastAction;
+    }
+    // Smallest first: with two such seats the order they acted in is not on
+    // screen, and the smaller bet cannot have been a call of the larger.
+    for (const s of early.sort((a, b) => a.betBB - b.betBB)) {
+      const st = this.seats.get(s.index)!;
+      const aggressive = s.betBB > this.maxBet + EPS;
+      const allIn = s.stackBB <= EPS;
+      if (aggressive) {
+        this.streetAggr.push(s.index);
+        this.preflopRaiseCount++;
+      }
+      out.push({
+        kind: 'act',
+        hand: this.handNo,
+        at: t.at,
+        street: this.street,
+        seat: s.index,
+        name: s.name,
+        action: allIn ? 'ALL-IN' : aggressive ? 'RAISE' : 'CALL',
+        amountBB: round2(s.betBB - st.streetBet),
+        toBB: round2(s.betBB),
+        potBB: 0,
+        // Made before the hand was seen to start, so there is no clock for it.
+        thinkMs: null,
+        sinceLastMs: null,
+        via: 'chips',
+      });
+      st.streetBet = s.betBB;
+      if (s.betBB > this.maxBet) this.maxBet = s.betBB;
+      st.activeSince = null;
+      st.acted = true;
+      if (allIn) st.allIn = true;
+      this.lastActor = s.index;
     }
     // The deal starts the clock for the first action of the hand.
     this.lastActAt = t.at;

@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { lowerAsync } from './lib/lowerAsync.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, 'dist-electron');
@@ -87,6 +88,19 @@ if (fs.readFileSync(entry, 'utf8').includes(MARKER)) {
 const electronPath = createRequire(import.meta.url)('electron');
 if (typeof electronPath !== 'string' || !fs.existsSync(electronPath)) {
   die('cannot find the Electron executable — is `npm install` complete?');
+}
+
+// Async arrows crash a bytecode build when they raise certain errors (see
+// lib/lowerAsync.mjs). Lowered in place: this file becomes the loader below
+// either way.
+try {
+  fs.writeFileSync(entry, await lowerAsync(fs.readFileSync(entry, 'utf8'), 'main.js'), 'utf8');
+  if (fs.existsSync(workerEntry) && !fs.readFileSync(workerEntry, 'utf8').includes(MARKER)) {
+    fs.writeFileSync(workerEntry, await lowerAsync(fs.readFileSync(workerEntry, 'utf8'), 'simWorker.js'), 'utf8');
+  }
+  console.log('[harden] async functions lowered to generators');
+} catch (e) {
+  die(`could not lower async functions: ${e.message}`);
 }
 
 const result = spawnSync(electronPath, [path.join(root, 'scripts', 'lib', 'bytecode.cjs'), root, entry, compiled], {

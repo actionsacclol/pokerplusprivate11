@@ -24,6 +24,7 @@ const api = {
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
     openUserData: () => ipcRenderer.invoke('app:openUserData'),
     exportData: () => ipcRenderer.invoke('app:exportData'),
+    reportProblem: (note?: string) => ipcRenderer.invoke('app:reportProblem', note),
     previewNewUser: () => ipcRenderer.invoke('app:previewNewUser'),
   },
 
@@ -99,6 +100,32 @@ const api = {
       ipcRenderer.on('thoughts:clear', handler);
       return () => ipcRenderer.removeListener('thoughts:clear', handler);
     },
+  },
+
+  vision: {
+    status: () => ipcRenderer.invoke('vision:status'),
+    profiles: () => ipcRenderer.invoke('vision:profiles'),
+    saveProfile: (profile: unknown) => ipcRenderer.invoke('vision:saveProfile', profile),
+    deleteProfile: (id: string) => ipcRenderer.invoke('vision:deleteProfile', id),
+    windows: () => ipcRenderer.invoke('vision:windows'),
+    target: (profileId: string, hwnd?: string | null) => ipcRenderer.invoke('vision:target', profileId, hwnd ?? null),
+    shot: () => ipcRenderer.invoke('vision:shot'),
+    read: () => ipcRenderer.invoke('vision:read'),
+    table: () => ipcRenderer.invoke('vision:table'),
+    teach: (regionId: string, answer: string) => ipcRenderer.invoke('vision:teach', regionId, answer),
+    forget: (profileId: string, what: { character?: string; group?: string; label?: string }) =>
+      ipcRenderer.invoke('vision:forget', profileId, what),
+    books: (profileId: string) => ipcRenderer.invoke('vision:books', profileId),
+    problems: (profileId: string) => ipcRenderer.invoke('vision:problems', profileId),
+    activate: (on: boolean) => ipcRenderer.invoke('vision:activate', on),
+    dryRun: (action: string) => ipcRenderer.invoke('vision:dryRun', action),
+    autoDetect: (watchSeconds?: number) => ipcRenderer.invoke('vision:autoDetect', watchSeconds),
+    detectProgress: () => ipcRenderer.invoke('vision:detectProgress'),
+    stopDetect: () => ipcRenderer.invoke('vision:stopDetect'),
+    autoTeach: () => ipcRenderer.invoke('vision:autoTeach'),
+    selfTeach: () => ipcRenderer.invoke('vision:selfTeach'),
+    nameCard: (id: string, label: string) => ipcRenderer.invoke('vision:nameCard', id, label),
+    dropCards: () => ipcRenderer.invoke('vision:dropCards'),
   },
 
   browser: {

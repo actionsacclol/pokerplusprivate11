@@ -1,0 +1,8 @@
+p_mwc	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwCalled":true}}}	proto
+p_mwo	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwOthers":true}}}	proto
+p_carry	{"id":"aggressive","reads":false,"env":{"__PROTO":{"carry":true}}}	proto
+p_nobb	{"id":"aggressive","reads":false,"env":{"__PROTO":{"noBBVeto":true}}}	proto
+p_io50	{"id":"aggressive","reads":false,"env":{"__PROTO":{"implied":0.5}}}	proto
+p_io100	{"id":"aggressive","reads":false,"env":{"__PROTO":{"implied":1}}}	proto
+p_io50rake	{"id":"aggressive","reads":false,"rake":"aware","env":{"__PROTO":{"implied":0.5}}}	proto
+p_mwboth	{"id":"aggressive","reads":false,"env":{"__PROTO":{"mwCalled":true,"mwOthers":true}}}	proto

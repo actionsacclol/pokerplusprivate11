@@ -1503,9 +1503,55 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
   const realisation = realisationFactor(inPosition, streetsToCome);
   const calledRealisation = calledRealisationFactor(inPosition, streetsToCome);
 
+  /**
+   * Multiway, who actually calls.
+   *
+   * "Called" used to mean called by EVERY opponent at once, each holding the
+   * continuing slice of the range — so a bet into three players was priced as
+   * a four-way pot against three strong hands, and won "the pot plus one bet"
+   * however many of them paid. A bet into several players is usually called by
+   * one. This mixes over the number of callers: binomial in the per-player
+   * continue fraction, conditioned on at least one, with hero's equity solved
+   * against exactly that many continuing ranges.
+   *
+   * Heads-up there is nothing to mix and this returns null, so a heads-up pot
+   * is priced exactly as before. Measured on paired deals (80k, two seeds,
+   * research/swarm-2026-12-01): +5.8 ±2.7 bb/100 raw, +1.3 ±1.1 on the deals
+   * where neither arm stacked off, with no heads-up deal changing.
+   */
+  const callerMix = (model: ContinueModel): Array<{ callers: number; p: number; equity: number }> | null => {
+    if (villains < 2 || !model.continuing) return null;
+    const c = Math.max(0.02, Math.min(0.98, model.continueFraction));
+    const mix: Array<{ callers: number; p: number; equity: number }> = [];
+    let comb = 1;
+    for (let k = 1; k <= villains; k++) {
+      comb = (comb * (villains - k + 1)) / k;
+      const p = comb * Math.pow(c, k) * Math.pow(1 - c, villains - k);
+      // A caller count this unlikely moves nothing and costs an equity solve.
+      if (p < 0.02 && k > 1) continue;
+      const r = handEquity(spot.hero, spot.board, k, {
+        iterations: Math.max(1500, Math.round((spot.simIterations ?? 15000) / 5)),
+        seed: spot.seed,
+        villainExpansions: new Array(k).fill(model.continuing),
+        timeBudgetMs: 80,
+      });
+      if (r.samples > 0) mix.push({ callers: k, p, equity: r.equity });
+    }
+    return mix.length > 0 ? mix : null;
+  };
+
   /** Equity against the part of their range that does not fold to this bet. */
-  const equityWhenCalled = (model: ContinueModel): number => {
+  const equityWhenCalled = (model: ContinueModel, mix: ReturnType<typeof callerMix> = callerMix(model)): number => {
     if (!model.continuing) return eq;
+    if (mix) {
+      let num = 0;
+      let den = 0;
+      for (const m of mix) {
+        num += m.p * m.equity;
+        den += m.p;
+      }
+      if (den > 0) return num / den;
+    }
     const r = handEquity(spot.hero, spot.board, villains, {
       iterations: Math.max(2000, Math.round((spot.simIterations ?? 15000) / 4)),
       seed: spot.seed,
@@ -1531,18 +1577,41 @@ function decidePostflop(spot: Spot, street: Street, strength: HandStrength, star
           ? { foldToCbet: exploitReadHere.foldToCbet, hands: spot.villainObserved?.hands ?? 0, weight: exploitReadHere.weight }
           : null,
     });
-    const raw = equityWhenCalled(model);
+    const mix = callerMix(model);
+    const raw = equityWhenCalled(model, mix);
     const eqCalled = realiseEquity(raw, aheadOfCallersFactor(raw, calledRealisation));
+    // The payoff is wrong multiway as well as the equity: `evBet` wins "the pot
+    // plus one bet" whoever called. With k callers hero wins the pot plus k
+    // bets and still risks one. Bets only — a raise's callers owe different
+    // amounts, so a raise keeps `evBet` with the mixed equity.
+    let evMultiway: number | null = null;
+    if (mix && toCall <= 0) {
+      let acc = 0;
+      let den = 0;
+      for (const m of mix) {
+        const e = realiseEquity(m.equity, aheadOfCallersFactor(m.equity, calledRealisation));
+        const rake = rakeFractionOf(spot, potIfFolded + total * (m.callers + 1));
+        acc += m.p * (e * (potIfFolded + m.callers * total) * (1 - rake) - (1 - e) * total);
+        den += m.p;
+      }
+      if (den > 0) {
+        evMultiway =
+          model.foldEquity * potIfFolded * (1 - rakeIfUncontestedOf(spot, potIfFolded, street)) +
+          (1 - model.foldEquity) * (acc / den);
+      }
+    }
     return {
       total,
-      ev: evBet(
-        total,
-        potIfFolded,
-        model.foldEquity,
-        eqCalled,
-        rakeFractionOf(spot, potIfFolded + total * 2),
-        rakeIfUncontestedOf(spot, potIfFolded, street),
-      ),
+      ev:
+        evMultiway ??
+        evBet(
+          total,
+          potIfFolded,
+          model.foldEquity,
+          eqCalled,
+          rakeFractionOf(spot, potIfFolded + total * 2),
+          rakeIfUncontestedOf(spot, potIfFolded, street),
+        ),
       foldEquity: model.foldEquity,
       eqCalled: raw,
       fraction,

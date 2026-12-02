@@ -1,0 +1,10 @@
+act
+autopilot
+configure_play
+get_status
+get_table
+replay
+simulate
+solve
+solve_spot
+wait_for_turn

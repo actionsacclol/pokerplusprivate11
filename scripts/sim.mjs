@@ -5,6 +5,8 @@
 //   node scripts/sim.mjs --vs-style aggressive              # duplicate deals: balanced vs aggressive
 //   node scripts/sim.mjs --profile wander --vs-profile balanced   # named profiles, duplicate deals
 //   node scripts/sim.mjs --rake 0                          # the same bot at a rake-free table
+//   node scripts/sim.mjs --vs-hero-rake aware               # duplicate deals: shipped (rake-blind) vs rake-aware
+//   node scripts/sim.mjs --profile predator --vs-profile predator --reads on --vs-reads off   # what the read is worth
 //   node scripts/sim.mjs --bluff 0 --vs-bluff 5             # duplicate deals: dial off vs level 5
 //   node scripts/sim.mjs --validate --hands 5000            # side by side with the fleet's measured table
 //   node scripts/sim.mjs --bankroll --bankroll-bb 2000 --sessions 100 --session-hands 300 --stoploss 100 --stopwin 200
@@ -57,7 +59,13 @@ const vsStyle = flag('vs-style', null);
 const vsBluff = flag('vs-bluff', null);
 const vsIso = flag('vs-iso', null);
 const heroB =
-  vsStyle !== null || vsBluff !== null || vsIso !== null || vsProfile !== null || flag('vs-tuning', null) !== null
+  vsStyle !== null ||
+  vsBluff !== null ||
+  vsIso !== null ||
+  vsProfile !== null ||
+  flag('vs-tuning', null) !== null ||
+  flag('vs-hero-rake', null) !== null ||
+  flag('vs-reads', null) !== null
     ? heroConfig(
         String(vsStyle ?? flag('style', 'balanced')),
         vsBluff ?? flag('bluff', null),
@@ -69,6 +77,13 @@ const heroB =
 
 function heroConfig(style, bluff, iso, label, profileId) {
   const cfg = { label, style, simIterations: iters };
+  // The default hero is the shipped one: rake-blind, no opponent reads.
+  // `--hero-rake aware` prices the table's rake; `--reads on` hands the hero the
+  // table's measured (noiseless) reads. `--vs-hero-rake` / `--vs-reads` set the
+  // B hero separately and default to whatever A was given.
+  const pick = (name) => flag(label === 'A' ? name : `vs-${name}`, label === 'A' ? null : flag(name, null));
+  if (pick('hero-rake') === 'aware') cfg.rakeAware = true;
+  if (pick('reads') === 'on') cfg.useReads = true;
   // --behind off / --vs-behind off: the open range stops looking at the
   // measured field behind it (the engine before 2.6.0), for A/B on paired deals.
   const behindFlag = flag(label === 'A' ? 'behind' : 'vs-behind', null);
@@ -191,6 +206,8 @@ const cfg = {
   },
 };
 
+const heroMode = (h) => `${h.rakeAware ? 'rake-aware' : 'rake-blind'}, reads ${h.useReads ? 'on' : 'off'}`;
+console.log(`Hero A: ${heroMode(hero)}${heroB ? `; hero B: ${heroMode(heroB)}` : ''} (the shipped bot is rake-blind, reads off)`);
 console.log(`Simulating ${hands} hands, ${seats === 'pool' ? 'table sizes drawn from the measured mix' : `${seats}-handed`} at ${stake}, hero ${hero.style}${hero.bluff?.enabled ? ` bluff ${hero.bluff.level}` : ''}, buy-in ${buyIn}bb, villain stacks ${cfg.villainStacks}, seed ${seed}${heroB ? ` — duplicate deals against ${heroB.style}${heroB.bluff?.enabled ? ` bluff ${heroB.bluff.level}` : ''}` : ''}`);
 const res = sim.simulate(cfg);
 console.log(`  pool: ${res.poolSize} measured players at ${stake}; ${res.stats.decisions} engine decisions in ${(res.stats.ms / 1000).toFixed(1)}s (${(res.stats.ms / hands).toFixed(0)}ms/hand)\n`);

@@ -46,3 +46,26 @@ test('table-currency fields are removed at any depth', () => {
   });
   assert.deepEqual(out, { netBB: 4, runs: [{ id: 'a', resultBB: -3 }] });
 });
+
+// ── Abbreviated amounts (live, 2026-12-01) ───────────────────────────────────
+//
+// At a 100/200 table the bar read "Raise8.08K, Call4.24K, Fold" and the server
+// listed one action: FOLD. The client abbreviates from 1,000 chips up.
+
+test('a button with an abbreviated amount is still an action, priced in bb', () => {
+  assert.deepEqual(actionView('Call4.24K', 200, 0), { action: 'CALL', amountBB: 21.2, additionalBB: 21.2, toBB: 21.2 });
+  assert.deepEqual(actionView('Raise8.08K', 200), { action: 'RAISE', amountBB: 40.4 });
+  assert.deepEqual(actionView('Call2K', 200, 1), { action: 'CALL', amountBB: 10, additionalBB: 10, toBB: 11 });
+  assert.deepEqual(actionView('All-In 1.25M', 200), { action: 'ALL-IN', amountBB: 6250 });
+  // Unabbreviated labels read exactly as before.
+  assert.deepEqual(actionView('Call600', 200), { action: 'CALL', amountBB: 3 });
+  assert.deepEqual(actionView('Call1,800', 200), { action: 'CALL', amountBB: 9 });
+  assert.equal(actionView('Fold to any bet', 200), null);
+  assert.equal(actionView('Callback', 200), null);
+});
+
+test('an abbreviated amount inside a message is rewritten in bb too', () => {
+  assert.equal(bbText('Clicked: Call4.24K', 200), 'Clicked: Call 21.2bb');
+  assert.equal(bbText('Clicked: Raise 8.08K', 200), 'Clicked: Raise 40.4bb');
+  assert.equal(bbText('Clicked: Call600', 200), 'Clicked: Call 3bb');
+});

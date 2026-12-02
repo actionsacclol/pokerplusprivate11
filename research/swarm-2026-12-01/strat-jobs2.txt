@@ -1,0 +1,12 @@
+v3callwide	{"id":"aggressive","reads":false,"charts":{"vs3b:call":"JJ, TT, 99, 88:0.6, AQs, AJs, KQs, ATs:0.5, KJs:0.5, QJs:0.5, JTs:0.5, AQo"}}
+v3calltight	{"id":"aggressive","reads":false,"charts":{"vs3b:call":"JJ:0.6"}}
+v3fourbetwide	{"id":"aggressive","reads":false,"charts":{"vs3b:4b":"JJ+, AKs, AKo, AQs:0.6"}}
+v3fourbettight	{"id":"aggressive","reads":false,"charts":{"vs3b:4b":"KK+"}}
+ccmany	{"id":"aggressive","reads":false,"charts":{"vsr:IP+2:call":"22-99, ATs-AJs, KTs+, QTs+, JTs, AQo","vsr:OOP+2:call":"22-99, ATs-AJs, KTs+, QTs+, JTs, AQo"}}
+ccold	{"id":"aggressive","reads":false,"charts":{"vsr:IP+2:call":"22-99, ATs-AJs, KTs+, QTs+, J9s+, T9s, 98s, 87s, 76s, 65s, AQo, AJo:0.6, KQo","vsr:IP+1:call":"22-99, ATs-AJs, KTs+, QTs+, J9s+, T9s, 98s, 87s, 76s, 65s, AQo, AJo:0.6, KQo","vsr:OOP+2:call":"55-TT, AJs, ATs:0.5, KQs, KJs, QJs, JTs, T9s, AQo:0.7","vsr:OOP+1:call":"55-TT, AJs, ATs:0.5, KQs, KJs, QJs, JTs, T9s, AQo:0.7"}}
+ccbtntight	{"id":"aggressive","reads":false,"charts":{"vsr:IP:call":"22-99, ATs-AJs, KTs+, QTs+, JTs, AQo","vsr:IP+1:call":"66-99, AJs, KQs"}}
+ccnone	{"id":"aggressive","reads":false,"charts":{"vsr:IP:call":"","vsr:IP+1:call":"","vsr:OOP:call":"","vsr:OOP+1:call":"","vsr:SB:call":""}}
+bbtight	{"id":"aggressive","reads":false,"charts":{"vsr:BB:call":"22-99, A2s-ATs, K8s+, Q9s+, J9s+, T8s+, 97s+, 86s+, 76s, 65s, 54s, ATo-AJo, KJo+, QJo"}}
+tbwide	{"id":"aggressive","reads":false,"charts":{"vsr:IP:3b-value":"99+, AJs+, KQs, AQo+","vsr:OOP:3b-value":"TT+, AJs+, KQs, AQo+","vsr:BB:3b-value":"99+, ATs+, KQs, AQo+","vsr:SB:3b-value":"99+, ATs+, KQs, AJo+"}}
+tbtight	{"id":"aggressive","reads":false,"charts":{"vsr:IP:3b-value":"QQ+, AKs, AKo","vsr:OOP:3b-value":"QQ+, AKs, AKo","vsr:BB:3b-value":"QQ+, AKs, AKo","vsr:SB:3b-value":"QQ+, AKs, AKo"}}
+sbflatwide	{"id":"aggressive","reads":false,"charts":{"vsr:SB:call":"TT:0.01","vsr:SB:3b-value":"88+, ATs+, KJs+, QJs, AJo+, KQo"}}

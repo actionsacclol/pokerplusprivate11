@@ -311,6 +311,7 @@ function mergeMcp(loaded: unknown): McpSettings {
     token: str(m.token, d.token).slice(0, 128),
     allowActions: bool(m.allowActions, d.allowActions),
     allowStrategyEdits: bool(m.allowStrategyEdits, d.allowStrategyEdits),
+    allowScreenCapture: bool(m.allowScreenCapture, d.allowScreenCapture),
   };
 }
 
@@ -355,6 +356,7 @@ function mergeState(loaded: Partial<AppSettings> | null): AppSettings {
     thoughtHud: mergeHud(loaded.thoughtHud, DEFAULT_THOUGHT_HUD),
 
     autoOpenCards: bool(loaded.autoOpenCards, d.autoOpenCards),
+    diagnosticScreenshots: bool(loaded.diagnosticScreenshots, d.diagnosticScreenshots),
     adviseOnlyOnTurn: bool(loaded.adviseOnlyOnTurn, d.adviseOnlyOnTurn),
 
     autopilot: mergeAutopilot(loaded.autopilot),
