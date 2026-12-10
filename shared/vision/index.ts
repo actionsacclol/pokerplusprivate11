@@ -10,3 +10,4 @@ export * from './answers';
 export * from './ledger';
 export * from './turnLearn';
 export * from './confirm';
+export * from './helperImage';

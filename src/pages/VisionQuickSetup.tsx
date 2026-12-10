@@ -165,7 +165,7 @@ export function VisionQuickSetup({ profile, targeted, watching, onWatch, onDetec
             . Keep the table uncovered and play as usual{progress && progress.covered > 0 ? ` (${progress.covered} skipped while something covered it)` : ''}.
           </p>
         )}
-        {state?.ocr.error && <p className="text-xs text-amber-300 mt-3">Windows OCR: {state.ocr.error}</p>}
+        {state?.ocr.error && <p className="text-xs text-amber-300 mt-3">OCR: {state.ocr.error}</p>}
 
         {last && (
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">

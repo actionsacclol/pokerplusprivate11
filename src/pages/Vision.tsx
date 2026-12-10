@@ -391,7 +391,27 @@ export function Vision() {
     >
       {status && !status.supported && (
         <Card className="mb-6 border-rose-400/30">
-          <p className="text-sm text-rose-300">The screen reader is Windows-only for now.</p>
+          <p className="text-sm text-rose-300">The screen reader runs on Windows and macOS only.</p>
+        </Card>
+      )}
+      {status?.supported && window.krypt.platform === 'darwin' && (!status.targeted || status.helperError) && (
+        <Card className="mb-6">
+          <p className="text-sm text-white/90">
+            On macOS, Krypt Poker+ needs three permissions in System Settings → Privacy &amp; Security: <b>Screen Recording</b> (to see the
+            table), <b>Accessibility</b> (to click and type) and <b>Automation → System Events</b> (to type amounts). macOS asks for each when
+            you pick the table window; after turning Screen Recording on, quit and reopen the app. macOS 15 and later also re-asks about screen
+            recording about once a month.
+          </p>
+          <p className="text-xs text-white/70 mt-2">
+            After an update a switch can still show ON but no longer work. If that happens, press Repair: it clears Krypt Poker+'s entries
+            and restarts the app so macOS asks again.
+          </p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            <GhostButton onClick={() => void window.krypt.vision.macPane('screen')}>Screen Recording</GhostButton>
+            <GhostButton onClick={() => void window.krypt.vision.macPane('accessibility')}>Accessibility</GhostButton>
+            <GhostButton onClick={() => void window.krypt.vision.macPane('automation')}>Automation</GhostButton>
+            <GhostButton onClick={() => void window.krypt.vision.macRepair()}>Repair permissions</GhostButton>
+          </div>
         </Card>
       )}
       {status?.helperError && (

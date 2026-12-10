@@ -1,6 +1,9 @@
 /**
- * Windows' own OCR engine (Windows.Media.Ocr), through one long-lived
- * PowerShell process.
+ * The OS's own OCR engine, through one long-lived helper process:
+ * Windows.Media.Ocr through PowerShell on Windows, Vision
+ * (VNRecognizeTextRequest) through the macOS screen helper script
+ * (macSource.ts) on macOS — a second copy of it, so a 200ms read never holds
+ * up a click on the first.
  *
  * This is NOT the reader the table is played from. The taught glyph book
  * (shared/vision/ocr.ts) stays that: sub-millisecond, and loud about anything
@@ -28,6 +31,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Bitmap } from '@shared/vision/image';
 import type { OcrLine } from '@shared/vision/autodetect';
+import { encodeBmp, latinize, parseVisionLines, prepareForOcr } from '@shared/vision/helperImage';
+import { lineReader, macScript } from './native';
+
+const isMac = process.platform === 'darwin';
+/** What the user is told the engine is called. */
+export const ENGINE = isMac ? 'macOS text recognition' : 'Windows OCR';
 
 const CALL_TIMEOUT_MS = 15_000;
 const START_TIMEOUT_MS = 30_000;
@@ -114,7 +123,13 @@ interface Pending {
 let proc: ChildProcessWithoutNullStreams | null = null;
 let ready: Promise<void> | null = null;
 let nextId = 1;
-const pending = new Map<number, Pending>();
+/** Calls waiting on the current process; each process has its own, so a dying one rejects only its own. */
+let pending = new Map<number, Pending>();
+/** macOS: Vision did not load here. Stop respawning a helper that cannot read. */
+let unavailable = false;
+let served = 0;
+/** Recent call timings on macOS, for the journal: pixels in, ms taken. */
+const timings: Array<{ px: number; ms: number }> = [];
 let workDir = '';
 let lastError: string | null = null;
 let language: string | null = null;
@@ -126,7 +141,11 @@ export function configure(dir: string): void {
 }
 
 export function supported(): boolean {
-  return process.platform === 'win32';
+  return !unavailable && (process.platform === 'win32' || isMac);
+}
+
+export function recentTimings(): Array<{ px: number; ms: number }> {
+  return timings.slice();
 }
 
 export function error(): string | null {
@@ -139,36 +158,49 @@ export function languageTag(): string | null {
 
 function start(): Promise<void> {
   if (ready) return ready;
-  if (!supported()) return Promise.reject(new Error('Windows OCR is only on Windows.'));
+  if (!supported()) return Promise.reject(new Error(`OCR is not available on ${process.platform}.`));
   if (!workDir) return Promise.reject(new Error('OCR helper has no working directory.'));
   ready = new Promise<void>((resolve, reject) => {
     fs.mkdirSync(workDir, { recursive: true });
-    const file = path.join(workDir, 'krypt-ocr.ps1');
-    // Byte-order mark for the same reason as the native helper: PowerShell 5.1
-    // reads a mark-less script as ANSI.
-    fs.writeFileSync(file, `${String.fromCharCode(0xfeff)}${SCRIPT}`, 'utf8');
-    const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
-      windowsHide: true,
-    });
+    let child: ChildProcessWithoutNullStreams;
+    if (isMac) {
+      const file = path.join(workDir, 'krypt-ocr-mac.js');
+      fs.writeFileSync(file, macScript(), 'utf8');
+      child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', file]);
+    } else {
+      const file = path.join(workDir, 'krypt-ocr.ps1');
+      // Byte-order mark for the same reason as the native helper: PowerShell 5.1
+      // reads a mark-less script as ANSI.
+      fs.writeFileSync(file, `${String.fromCharCode(0xfeff)}${SCRIPT}`, 'utf8');
+      child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], {
+        windowsHide: true,
+      });
+    }
+    const mine = new Map<number, Pending>();
     proc = child;
-    let buffer = '';
+    pending = mine;
+    served = 0;
     let started = false;
     let stderr = '';
     const timer = setTimeout(() => {
       if (started) return;
-      lastError = `Windows OCR did not start within ${START_TIMEOUT_MS / 1000}s. ${stderr.trim()}`.trim();
+      lastError = `${ENGINE} did not start within ${START_TIMEOUT_MS / 1000}s. ${stderr.trim()}`.trim();
       child.kill();
       reject(new Error(lastError));
     }, START_TIMEOUT_MS);
     child.stdout.setEncoding('ascii');
-    child.stdout.on('data', (chunk: string) => {
-      buffer += chunk;
-      let nl: number;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl).replace(/\r$/, '');
-        buffer = buffer.slice(nl + 1);
+    child.stdout.on(
+      'data',
+      lineReader((line) => {
         if (!started) {
           if (line.startsWith('ready')) {
+            if (isMac && line.trim() === 'ready') {
+              // The helper came up but Vision did not load (before 10.15).
+              lastError = 'macOS text recognition needs macOS 10.15 or later.';
+              unavailable = true;
+              child.kill();
+              return;
+            }
             started = true;
             language = line.slice(6).trim() || null;
             lastError = null;
@@ -177,35 +209,40 @@ function start(): Promise<void> {
           } else if (line === 'noengine') {
             lastError = 'Windows has no OCR language installed. Add an OCR-capable language (e.g. English) under Settings → Time & Language.';
           }
-          continue;
+          return;
         }
         const sp1 = line.indexOf(' ');
         const sp2 = line.indexOf(' ', sp1 + 1);
         const id = Number(line.slice(0, sp1));
         const status = sp2 < 0 ? line.slice(sp1 + 1) : line.slice(sp1 + 1, sp2);
         const payload = sp2 < 0 ? '' : line.slice(sp2 + 1);
-        const p = pending.get(id);
-        if (!p) continue;
-        pending.delete(id);
+        const p = mine.get(id);
+        if (!p) return;
+        mine.delete(id);
         clearTimeout(p.timer);
         if (status === 'ok') p.resolve(payload);
         else p.reject(new Error(payload || 'OCR error'));
-      }
-    });
+      }),
+    );
+    child.stdin.on('error', () => undefined);
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (c: string) => {
       stderr = (stderr + c).slice(-4000);
     });
-    child.on('exit', (code) => {
-      const why = lastError && !started ? lastError : `Windows OCR exited (code ${code}). ${stderr.trim().split(/\r?\n/).slice(-3).join(' ')}`.trim();
-      lastError = why;
-      for (const [, p] of pending) {
+    child.on('exit', (code, signal) => {
+      const why = lastError && !started ? lastError : `${ENGINE} exited (${signal ?? `code ${code}`}). ${stderr.trim().split(/\r?\n/).slice(-3).join(' ')}`.trim();
+      for (const [, p] of mine) {
         clearTimeout(p.timer);
         p.reject(new Error(why));
       }
-      pending.clear();
-      proc = null;
-      ready = null;
+      mine.clear();
+      // Only the current process clears the shared state (see native.ts).
+      if (proc === child) {
+        if (!retiring.has(child)) lastError = why;
+        proc = null;
+        ready = null;
+      }
+      retiring.delete(child);
       if (!started) {
         clearTimeout(timer);
         reject(new Error(why));
@@ -215,18 +252,44 @@ function start(): Promise<void> {
   return ready;
 }
 
-function call(line: string): Promise<string> {
+const retiring = new Set<ChildProcessWithoutNullStreams>();
+
+function retire(): void {
+  const child = proc;
+  if (!child) return;
+  retiring.add(child);
+  proc = null;
+  ready = null;
+  try {
+    child.stdin.end();
+    child.kill();
+  } catch {
+    /* already gone */
+  }
+}
+
+/** macOS: replace the long-lived JXA process now and then; see native.ts on why. */
+const MAC_RECYCLE_AFTER = 300;
+
+function call(line: string, timeoutMs = CALL_TIMEOUT_MS): Promise<string> {
   const run = async (): Promise<string> => {
+    // Inside the serialised queue, so nothing is in flight.
+    if (isMac && served >= MAC_RECYCLE_AFTER) retire();
     await start();
     const child = proc;
-    if (!child) throw new Error(lastError ?? 'Windows OCR is not running.');
+    if (!child) throw new Error(lastError ?? `${ENGINE} is not running.`);
+    const mine = pending;
     const id = nextId++;
+    served++;
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error('Windows OCR timed out'));
-      }, CALL_TIMEOUT_MS);
-      pending.set(id, { resolve, reject, timer });
+        mine.delete(id);
+        // macOS: a stuck read holds the helper and every queued call behind it
+        // would time out in turn. Replace the helper instead.
+        if (isMac && proc === child) retire();
+        reject(new Error(`${ENGINE} timed out`));
+      }, timeoutMs);
+      mine.set(id, { resolve, reject, timer });
       child.stdin.write(`${id} ${line}\n`);
     });
   };
@@ -293,6 +356,29 @@ export async function recognize(b: Bitmap, opts: { scale?: number; pad?: number 
   if (b.w < 2 || b.h < 2) return [];
   const scale = Math.max(0.25, Math.min(6, opts.scale ?? 1));
   const pad = Math.max(0, Math.min(64, Math.round(opts.pad ?? 0)));
+  if (isMac) {
+    // Vision takes an encoded picture, so the enlarging and padding the
+    // PowerShell script does happen here; its boxes come back normalised. The
+    // picture goes by file: a whole window at 2x is ~25 MB, which as one
+    // base64 line on the pipe cost seconds before Vision even started.
+    const prep = prepareForOcr(b, scale, pad);
+    const px = prep.bitmap.w * prep.bitmap.h;
+    const file = path.join(workDir, `ocr-${process.pid}-${nextId}.bmp`);
+    const t0 = Date.now();
+    await fs.promises.mkdir(workDir, { recursive: true });
+    await fs.promises.writeFile(file, encodeBmp(prep.bitmap));
+    let payload: string;
+    try {
+      // Vision takes 1-2.5 s on a whole window on recent Macs and ~5 s on old
+      // Intel ones; give big pictures room.
+      payload = await call(`ocrf ${Buffer.from(file, 'utf8').toString('base64')}`, px > 3_000_000 ? 45_000 : CALL_TIMEOUT_MS);
+    } finally {
+      fs.promises.rm(file, { force: true }).catch(() => undefined);
+    }
+    timings.push({ px, ms: Date.now() - t0 });
+    if (timings.length > 50) timings.shift();
+    return parseVisionLines(payload, prep.bitmap.w, prep.bitmap.h, prep.scale, prep.pad, (t) => latinize(Buffer.from(t, 'base64').toString('utf8')));
+  }
   const bytes = Buffer.from(b.data.buffer, b.data.byteOffset, b.w * b.h * 4).toString('base64');
   const payload = await call(`ocr ${b.w} ${b.h} ${scale.toFixed(3)} ${pad} ${bytes}`);
   return parseLines(payload, scale, pad);
@@ -309,14 +395,5 @@ export async function warmUp(): Promise<boolean> {
 }
 
 export function shutdown(): void {
-  if (proc) {
-    try {
-      proc.stdin.end();
-      proc.kill();
-    } catch {
-      /* already gone */
-    }
-  }
-  proc = null;
-  ready = null;
+  retire();
 }

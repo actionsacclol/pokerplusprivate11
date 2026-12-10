@@ -1,0 +1,47 @@
+# Runs the macOS screen helper (Any Site on Mac) on real Macs.
+#
+# The helper is a JavaScript-for-Automation script written and reviewed on
+# Windows; this job is where it first meets osascript. OCR needs no
+# permission, so it is fully checked here against real table screenshots.
+# Screen capture and input need Screen Recording / Accessibility, which a
+# hosted runner may or may not grant — those are reported, not failed.
+# Intel and Apple Silicon both, since both dmgs ship.
+name: mac helper
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'electron/system/vision/**'
+      - 'shared/vision/**'
+      - 'scripts/mac-helper-smoke.mjs'
+      - '.github/workflows/mac-helper.yml'
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Bundle the pure screen-reader code
+        run: node scripts/build-tests.mjs
+      - name: Run the helper
+        env:
+          SMOKE_REPORT: smoke-report.json
+        run: node scripts/mac-helper-smoke.mjs
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-helper-${{ matrix.os }}
+          path: smoke-report.json
+          if-no-files-found: ignore

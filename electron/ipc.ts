@@ -482,6 +482,8 @@ export function registerIpc(onHotkeysChanged: () => void): void {
   // only `vision:activate` does, and only for a complete profile.
 
   ipcMain.handle('vision:status', () => guard('vision:status', () => ok(vision.status())));
+  ipcMain.handle('vision:macPane', (_e, which: string) => guard('vision:macPane', () => ok(vision.openMacPane(String(which)))));
+  ipcMain.handle('vision:macRepair', () => guard('vision:macRepair', () => ok(vision.repairMacPermissions())));
   ipcMain.handle('vision:profiles', () => guard('vision:profiles', () => ok(vision.listProfiles())));
   ipcMain.handle('vision:saveProfile', (_e, profile: unknown) =>
     guard('vision:saveProfile', () => ok(vision.saveProfile(profile), 'Saved.')),

@@ -12,7 +12,7 @@
  * so the autopilot, the advisor and the MCP server play a screen-read site
  * through exactly the code, and exactly the guards, they play Stake through.
  *
- * Clicks go through the OS (SendInput) at the boxes' screen positions, after a
+ * Clicks go through the OS (SendInput on Windows, CGEvent on macOS) at the boxes' screen positions, after a
  * fresh read of the buttons: a label is read off the box at the moment of
  * pressing, never assumed from where it was drawn.
  */
@@ -235,6 +235,9 @@ export async function target_(profileId: string, hwnd?: string | null): Promise<
       askedFor: hwnd ?? null,
       openWindows: wins.length,
     });
+    // macOS hides other apps' window titles without Screen Recording; say that
+    // rather than "no such window".
+    if (native.screenBlocked()) throw new Error(native.error() ?? 'Screen Recording is off for Krypt Poker+.');
     throw new Error(profile.windowTitle ? `No open window has "${profile.windowTitle}" in its title.` : 'Pick the table window.');
   }
   if (active && target && target.hwnd !== win.hwnd) active = false;
@@ -256,12 +259,26 @@ export async function target_(profileId: string, hwnd?: string | null): Promise<
       ...siteRecord(),
       windowSize: { w: win.w, h: win.h },
     });
+    // macOS: ask for the three permissions now, at a moment the user chose,
+    // and record which capture/OCR paths this Mac actually has.
+    if (process.platform === 'darwin') {
+      void native.prepareMac().then(async () => journal.note('mac-helper', { ...(await native.macInfo()), ocrMs: winocr.recentTimings().slice(-5) }));
+    }
   }
   if (winocr.supported()) void winocr.warmUp();
   return status();
 }
 
 export { target_ as target };
+
+export function openMacPane(which: string): void {
+  if (which === 'screen' || which === 'accessibility' || which === 'automation') void native.openPrivacyPane(which);
+}
+
+export function repairMacPermissions(): void {
+  journal.note('mac-repair-permissions', {});
+  native.repairMacPermissions('cc.krypt.poker.plus');
+}
 
 /** Make this reader the table the app plays through. */
 export function activate(): VisionStatus {
@@ -275,6 +292,8 @@ export function activate(): VisionStatus {
   message = `Playing through the screen reader on "${target.title}".`;
   logger.warn(`[vision] active on "${target.title}" with profile "${target.profile.name}"`);
   journal.note('activate', siteRecord());
+  // macOS: Accessibility and Automation prompts now, not on the first raise.
+  void native.prepareMac();
   return status();
 }
 
@@ -953,7 +972,7 @@ async function watchFrames(seconds: number): Promise<DetectFrame[]> {
 
 async function autoDetectInner(heroName: string, seconds: number): Promise<AutoDetectResult> {
   if (!target) throw new Error('Pick the table window first.');
-  if (!winocr.supported()) throw new Error('Automatic setup uses Windows OCR and is Windows-only.');
+  if (!winocr.supported()) throw new Error(`Automatic setup needs the system OCR engine, which is not available on ${process.platform}.`);
   let bmp: Bitmap;
   let out: autosetup.DetectOutcome;
   if (seconds > 0) {
@@ -1258,6 +1277,14 @@ export function problems(profileId: string): {
 
 // ── Acting ──────────────────────────────────────────────────────────────────
 
+/**
+ * Between arriving over a button and checking that nothing covers it. Longer
+ * than the HUD's 120 ms hover poll: with the cursor parked, whatever the HUD
+ * decided about taking the mouse has settled before the check, so the check
+ * describes the moment of the click (it used to run before the glide).
+ */
+const SETTLE_MIN_MS = 150;
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, Math.max(0, ms)));
 }
@@ -1519,6 +1546,9 @@ async function actInner(plan: ActionPlan): Promise<ActionOutcome> {
 
   const clicked: string[] = [];
   try {
+    // macOS: a click on a background window of the active browser can be
+    // spent on making it key, pressing nothing. No-op on Windows.
+    await native.ensureFront(target.hwnd);
     for (let i = 0; i < steps.length; i++) {
       const s = steps[i];
       if (i > 0) await sleep(gap());
@@ -1546,19 +1576,23 @@ async function actInner(plan: ActionPlan): Promise<ActionOutcome> {
         const pt = pointIn(toScreen(def.rect, win));
         // Checked at the exact pixel, at the moment of pressing: a popup that
         // appeared since the read would otherwise take the click.
+        await native.glide(pt.x, pt.y, between(rng, 110, 320));
+        await sleep(between(rng, SETTLE_MIN_MS, SETTLE_MIN_MS + 80));
         const [mine] = await native.onTop(target.hwnd, [pt]);
         if (!mine) throw new Error(`something is covering the "${s.label}" button`);
-        await native.glide(pt.x, pt.y, between(rng, 110, 320));
-        await sleep(between(rng, 30, 110));
         await native.click(pt.x, pt.y, press());
         clicked.push(s.label);
       } else {
         const pt = pointIn(toScreen(p.betInput!, win));
+        await native.glide(pt.x, pt.y, between(rng, 110, 320));
+        await sleep(between(rng, SETTLE_MIN_MS, SETTLE_MIN_MS + 80));
         const [mine] = await native.onTop(target.hwnd, [pt]);
         if (!mine) throw new Error('something is covering the amount box');
-        await native.glide(pt.x, pt.y, between(rng, 110, 320));
         await native.click(pt.x, pt.y, press());
         await sleep(between(rng, 60, 160));
+        // macOS sends keys to the front app, not the clicked window: never type
+        // select-all + backspace into whatever else might be in front.
+        await native.assertFront(target.hwnd);
         await native.key('ctrl+a');
         await native.key('backspace');
         const text = formatAmount(s.amount);
@@ -1651,10 +1685,10 @@ async function pressConfirm(p: SiteProfile, win: { x: number; y: number; w: numb
     y: win.y + target_.y + target_.h * between(rng, 0.3, 0.7),
   };
   if (!target) throw new Error('the table window is no longer targeted');
+  await native.glide(pt.x, pt.y, between(rng, 110, 320));
+  await sleep(between(rng, SETTLE_MIN_MS, SETTLE_MIN_MS + 80));
   const [mine] = await native.onTop(target.hwnd, [pt]);
   if (!mine) throw new Error(`something is covering the "${target_.text}" button`);
-  await native.glide(pt.x, pt.y, between(rng, 110, 320));
-  await sleep(between(rng, 30, 110));
   await native.click(pt.x, pt.y, press());
   // Gone means it took. Still there means the click did nothing.
   await sleep(between(rng, 450, 650));
@@ -1699,10 +1733,11 @@ export async function pressContinue(): Promise<string | null> {
   const known: PxRect[] = p.buttons.map((b) => ({ x: b.rect.x * bmp.w, y: b.rect.y * bmp.h, w: b.rect.w * bmp.w, h: b.rect.h * bmp.h }));
   const at = continuePoint(hit, known, continueAttempts++, () => rng());
   const pt = { x: win.x + at.x, y: win.y + at.y };
+  await native.ensureFront(target.hwnd);
+  await native.glide(pt.x, pt.y, between(rng, 140, 380));
+  await sleep(between(rng, SETTLE_MIN_MS, SETTLE_MIN_MS + 90));
   const [mine] = await native.onTop(target.hwnd, [pt]);
   if (!mine) throw new Error(`something is covering the "${hit.text}" prompt`);
-  await native.glide(pt.x, pt.y, between(rng, 140, 380));
-  await sleep(between(rng, 40, 140));
   await native.click(pt.x, pt.y, between(rng, 50, 110));
   journal.note('continue-click', { text: hit.text, attempt: continueAttempts, at: { x: Math.round(at.x), y: Math.round(at.y) } });
   return hit.text;

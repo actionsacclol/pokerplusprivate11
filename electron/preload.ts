@@ -14,7 +14,7 @@ import type {
 const api = {
   /**
    * The host OS, available synchronously. The UI needs it to render at all —
-   * the native window handling is Windows-only — and an async round-trip
+   * some native window handling differs per OS — and an async round-trip
    * would flash the wrong copy first.
    */
   platform: process.platform as NodeJS.Platform,
@@ -104,6 +104,8 @@ const api = {
 
   vision: {
     status: () => ipcRenderer.invoke('vision:status'),
+    macPane: (which: 'screen' | 'accessibility' | 'automation') => ipcRenderer.invoke('vision:macPane', which),
+    macRepair: () => ipcRenderer.invoke('vision:macRepair'),
     profiles: () => ipcRenderer.invoke('vision:profiles'),
     saveProfile: (profile: unknown) => ipcRenderer.invoke('vision:saveProfile', profile),
     deleteProfile: (id: string) => ipcRenderer.invoke('vision:deleteProfile', id),

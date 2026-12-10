@@ -99,6 +99,8 @@ declare global {
       };
       vision: {
         status: () => Promise<IpcResult<VisionStatus>>;
+        macPane: (which: 'screen' | 'accessibility' | 'automation') => Promise<IpcResult>;
+        macRepair: () => Promise<IpcResult>;
         profiles: () => Promise<IpcResult<SiteProfile[]>>;
         saveProfile: (profile: SiteProfile) => Promise<IpcResult<SiteProfile>>;
         deleteProfile: (id: string) => Promise<IpcResult<SiteProfile[]>>;
