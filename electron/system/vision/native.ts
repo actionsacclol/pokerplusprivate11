@@ -447,7 +447,22 @@ async function macGrab(clean: ScreenRect[], args: number[]): Promise<Uint8Array[
     if (macMode === 'sc') await call('mode', ['sc']);
   }
   const t0 = Date.now();
-  const reply = await call('grab', args);
+  let reply: string;
+  try {
+    reply = await call('grab', args);
+  } catch (e) {
+    // The helper died inside a fast-path copy (the first real-Mac CI run,
+    // macOS 26 on Apple Silicon, took a SIGSEGV there): latch the
+    // screencapture path, so the respawned helper does not die the same way
+    // on every frame. A recycle never retires a helper mid-call and a timeout
+    // rejects with its own message, so an exit here is a crash.
+    if (String((e as Error)?.message ?? '').startsWith('The screen helper exited') && macMode !== 'sc') {
+      macMode = 'sc';
+      modeSynced = false;
+      modeSwitches++;
+    }
+    throw e;
+  }
   const [w, h, st, mode, ms, b64] = reply.split(' ');
   const [uw, uh, stride] = [Number(w), Number(h), Number(st)];
   if (mode === 'cg' || mode === 'sc') macMode = mode;

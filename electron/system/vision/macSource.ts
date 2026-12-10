@@ -61,6 +61,12 @@ function has(f) { return f !== undefined && f !== null; }
 function num(v) { return Number(v); }
 function bytes(s) { return $(s).dataUsingEncoding(UTF8); }
 function send(s) { stdout.writeData(bytes(s + '\n')); }
+// Step marks on stderr, off unless asked ('trace 1'). A SIGSEGV inside a
+// bridge call leaves no JS error, only the process's last words: the host
+// shows the stderr tail, so the last mark names the call that died.
+var TRACE = false;
+var stderrH = $.NSFileHandle.fileHandleWithStandardError;
+function mark(s) { if (TRACE) { try { stderrH.writeData(bytes('@' + s + '\n')); } catch (e) {} } }
 function sleepMs(ms) { if (ms > 0) $.NSThread.sleepForTimeInterval(ms / 1000); }
 function b64(s) { return $(String(s)).dataUsingEncoding(UTF8).base64EncodedStringWithOptions(0).js; }
 function unb64(s) { return $.NSString.alloc.initWithDataEncoding($.NSData.alloc.initWithBase64EncodedStringOptions($(s), 0), UTF8).js; }
@@ -218,13 +224,18 @@ function viaScreencapture(x, y, w, h) {
   t.setArguments($(['-x', '-r', '-t', 'png', '-R', [x, y, w, h].join(','), file]));
   t.launch;
   t.waitUntilExit;
+  mark('sc:taken');
   var img = null;
   if (has($.CGImageSourceCreateWithURL)) {
     var src = $.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(file), null);
+    mark('sc:source');
     if (src) img = $.CGImageSourceCreateImageAtIndex(src, 0, null);
+    mark('sc:image');
     release(src);
+    mark('sc:released-source');
   }
   if (!imgW(img)) {
+    mark('sc:bitmaprep');
     var rep = $.NSBitmapImageRep.imageRepWithContentsOfFile(file);
     img = rep && !rep.isNil() ? $.CGImageCreateCopy(rep.CGImage) : null;
   }
@@ -236,13 +247,16 @@ function viaScreencapture(x, y, w, h) {
 function shot(x, y, w, h) {
   if (MODE === 'cg') {
     var img = null;
+    mark('shot:cg');
     try { img = $.CGWindowListCreateImage(cgRect(x, y, w, h), ON_SCREEN, 0, NOMINAL); } catch (e) { img = null; }
+    mark('shot:cg-done');
     if (imgW(img)) return img;
     // The fast path is gone on this Mac (obsoleted API, or no longer bridged):
     // switch for good, so pixels never mix between the two paths mid-run.
     MODE = 'sc';
     stats.modeSwitches++;
   }
+  mark('shot:sc');
   return viaScreencapture(x, y, w, h);
 }
 
@@ -266,19 +280,26 @@ function normalise(img, w, h) {
   if (!(kx > 0) || Math.abs(kx - ky) > 0.02 || Math.abs(kx - Math.round(kx * 2) / 2) > 0.02) {
     throw new Error('screen copy came back ' + iw + 'x' + ih + ' for ' + w + 'x' + h + ' - is the table partly off-screen?');
   }
-  var ctx = $.CGBitmapContextCreate(null, w, h, 8, w * 4, srgb(), 8194);
+  mark('norm:srgb');
+  var cs = srgb();
+  mark('norm:ctx');
+  var ctx = $.CGBitmapContextCreate(null, w, h, 8, w * 4, cs, 8194);
   $.CGContextSetBlendMode(ctx, 17);
   $.CGContextSetInterpolationQuality(ctx, 3);
+  mark('norm:draw');
   $.CGContextDrawImage(ctx, cgRect(0, 0, w, h), img);
+  mark('norm:image');
   var out = $.CGBitmapContextCreateImage(ctx);
+  mark('norm:release-ctx');
   release(ctx);
+  mark('norm:done');
   if (!imgW(out)) throw new Error('could not convert the screen copy');
   return out;
 }
 
 function grabRect(x, y, w, h) {
   var raw = shot(x, y, w, h);
-  try { return normalise(raw, w, h); } finally { release(raw); }
+  try { return normalise(raw, w, h); } finally { mark('grab:release-raw'); release(raw); mark('grab:released-raw'); }
 }
 
 // grab <n> x y w h ... → 'uw uh stride mode ms ' + base64 BGRA, streamed.
@@ -293,8 +314,11 @@ function opGrab(p) {
   var uw = x1 - x0, uh = y1 - y0;
   var img = grabRect(x0, y0, uw, uh);
   var stride = num($.CGImageGetBytesPerRow(img));
+  mark('grab:copydata');
   var dref = $.CGDataProviderCopyData($.CGImageGetDataProvider(img));
+  mark('grab:release-img');
   release(img);
+  mark('grab:wrap');
   // dref goes to castRefToObject, which owns it from here (see windowList):
   // releasing it as well is the same double free.
   return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: toObj(dref), ref: null };
@@ -548,8 +572,10 @@ function opInfo() {
 // ── Loop ─────────────────────────────────────────────────────────────────────
 function handle(p) {
   var op = p[1] || '';
+  mark('op:' + op);
   switch (op) {
     case 'ping': return 'pong';
+    case 'trace': TRACE = p[2] === '1'; return TRACE ? '1' : '0';
     case 'info': return opInfo();
     case 'windows': return opWindows();
     case 'rect': return opRect(p[2]);
@@ -577,9 +603,12 @@ function dispatch(line) {
   catch (e) { send(p[0] + ' err ' + String(e && e.message ? e.message : e).replace(/[\r\n]+/g, ' ')); return; }
   if (r && typeof r === 'object') {
     // Everything that can fail has run; the picture goes out as bytes.
+    mark('send:head');
     stdout.writeData(bytes(p[0] + ' ok ' + r.head));
+    mark('send:base64');
     stdout.writeData(r.data.base64EncodedDataWithOptions(0));
     stdout.writeData(bytes('\n'));
+    mark('send:done');
     if (r.ref) release(r.ref);
   } else send(p[0] + ' ok ' + r);
 }

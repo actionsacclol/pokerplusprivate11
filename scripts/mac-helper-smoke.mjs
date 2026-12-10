@@ -131,13 +131,21 @@ async function revive(where) {
   h = startHelper();
   const ok = await Promise.race([h.ready, new Promise((r) => setTimeout(() => r(null), 30_000))]);
   if (!ok) fail(`helper did not restart after the crash in ${where}`);
+  else {
+    await h.call('trace 1').catch(() => undefined);
+    // After a cg crash every fresh helper runs on sc, as the app's would.
+    if (cgCrashed) await h.call('mode sc').catch(() => undefined);
+  }
   return !!ok;
 }
+let cgCrashed = false;
 if (!readyLine) {
   fail(`no "ready" within 30 s (exit: ${h.exited()}). stderr: ${h.stderr().trim().slice(-1500)}`);
   finish();
 }
 note('ready', readyLine);
+// Step marks on stderr: a crash message then ends with the bridge call that died.
+await h.call('trace 1').catch(() => undefined);
 try {
   if ((await h.call('ping')) !== 'pong') fail('ping did not answer pong');
 } catch (e) {
@@ -243,7 +251,26 @@ try {
 } catch (e) {
   note('grab', `err ${e.message}`);
 }
-await revive('grab / png');
+const grabCrashed = !!h.exited();
+if ((await revive('grab / png')) && grabCrashed) {
+  cgCrashed = true;
+  // The fast path (cg) crashed: does the screencapture path (sc) work? The app
+  // falls back to it after a cg crash, so this is what a Mac user would get.
+  try {
+    note('mode', await h.call('mode sc'));
+    const [reply, ms] = await timed(() => h.call('grab 3 0 0 400 300 100 100 50 50 300 200 80 40'));
+    const [uw, uh, stride, mode, cms, b64] = reply.split(' ');
+    const data = Buffer.from(b64, 'base64');
+    const blank = V.looksBlank(new Uint8Array(data.buffer, data.byteOffset, data.length), +uw, +uh, +stride);
+    note('grab.sc', { uw: +uw, uh: +uh, stride: +stride, mode, captureMs: +cms, totalMs: ms, bytes: data.length, blank });
+    canGrab = data.length >= +stride * (+uh - 1) + +uw * 4;
+    const png = Buffer.from(await h.call('png 0 0 200 100'), 'base64');
+    note('png.sc', { bytes: png.length, signature: png.subarray(1, 4).toString('ascii') });
+  } catch (e) {
+    note('grab.sc', `err ${e.message}`);
+  }
+  await revive('grab / png via screencapture');
+}
 
 // ── 5. Soak ─────────────────────────────────────────────────────────────────
 // Each op soaked on its own, so a crash or a leak names the op that did it.
@@ -265,16 +292,23 @@ const SOAKS = [
 for (const s of SOAKS) {
   if (!(await revive(`before soak ${s.op}`))) break;
   const rss0 = h.rss();
+  let rssWarm = null;
   const ms = [];
   try {
-    for (let i = 0; i < s.n; i++) ms.push((await timed(s.run))[1]);
+    for (let i = 0; i < s.n; i++) {
+      ms.push((await timed(s.run))[1]);
+      // Growth after the first quarter is the leak; before it, Vision loading
+      // its models (a one-off ~100 MB) looks the same.
+      if (i === Math.floor(s.n / 4) - 1) rssWarm = h.rss();
+    }
     if ((await h.call('ping')) !== 'pong') fail(`soak ${s.op}: helper stopped answering`);
   } catch (e) {
     fail(`soak ${s.op}: ${e.message}`);
   }
   const rss1 = h.rss();
   const growthMb = rss0 && rss1 ? Math.round((rss1 - rss0) / 1024) : null;
-  note(`soak.${s.op}`, { calls: ms.length, p50: pct(ms, 0.5), p95: pct(ms, 0.95), rssKb: [rss0, rss1], growthMb });
+  const perCallKbAfterWarmup = rssWarm && rss1 && ms.length > s.n / 4 ? Math.round((rss1 - rssWarm) / (ms.length - Math.floor(s.n / 4))) : null;
+  note(`soak.${s.op}`, { calls: ms.length, p50: pct(ms, 0.5), p95: pct(ms, 0.95), rssKb: [rss0, rssWarm, rss1], growthMb, perCallKbAfterWarmup });
   if (growthMb !== null && growthMb > 300) fail(`soak ${s.op}: resident size grew ${growthMb} MB`);
 }
 await revive('soak');
