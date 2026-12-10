@@ -440,6 +440,10 @@ export async function clientRect(hwnd: string): Promise<ScreenRect> {
 // pixels on Retina, and a glyph book taught on one should not be read on a mix.
 let macMode: 'cg' | 'sc' | null = null;
 let modeSynced = false;
+// Crash fallbacks, in order: the first crash mid-grab turns off the helper's
+// object adoption (own=0: leaks, but never crashed in CI; the resident-size
+// recycle bounds it), the second also moves to the screencapture path.
+let grabCrashes = 0;
 let blankStreak = 0;
 let lastGrabMs: { capture: number; total: number } | null = null;
 
@@ -447,6 +451,7 @@ async function macGrab(clean: ScreenRect[], args: number[]): Promise<Uint8Array[
   await needScreen();
   if (!modeSynced) {
     modeSynced = true;
+    if (grabCrashes >= 1) await call('opts', ['own=0']);
     if (macMode === 'sc') await call('mode', ['sc']);
   }
   const t0 = Date.now();
@@ -454,15 +459,17 @@ async function macGrab(clean: ScreenRect[], args: number[]): Promise<Uint8Array[
   try {
     reply = await call('grab', args);
   } catch (e) {
-    // The helper died inside a fast-path copy (the first real-Mac CI run,
-    // macOS 26 on Apple Silicon, took a SIGSEGV there): latch the
-    // screencapture path, so the respawned helper does not die the same way
-    // on every frame. A recycle never retires a helper mid-call and a timeout
-    // rejects with its own message, so an exit here is a crash.
-    if (String((e as Error)?.message ?? '').startsWith('The screen helper exited') && macMode !== 'sc') {
-      macMode = 'sc';
+    // The helper died inside a copy: step down (see grabCrashes) so the
+    // respawned helper does not die the same way on every frame. A recycle
+    // never retires a helper mid-call and a timeout rejects with its own
+    // message, so an exit here is a crash.
+    if (String((e as Error)?.message ?? '').startsWith('The screen helper exited')) {
+      grabCrashes++;
       modeSynced = false;
-      modeSwitches++;
+      if (grabCrashes >= 2 && macMode !== 'sc') {
+        macMode = 'sc';
+        modeSwitches++;
+      }
     }
     throw e;
   }

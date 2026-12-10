@@ -81,6 +81,50 @@ var RAW_REFS = (function () {
   try { ObjC.castRefToObject($.CGColorSpaceCreateDeviceRGB()); return true; } catch (e) { return false; }
 })();
 function toObj(r) { try { return ObjC.castRefToObject(r); } catch (e) { return r; } }
+
+// ── Ownership of Create/Copy results ─────────────────────────────────────────
+// Run 7 (CI, macOS 26.7 arm64, 2026-12-10) settled what the bridge does with
+// a raw CF ref from a Create/Copy function: NOTHING. It is never freed — the
+// direct grab leaked exactly one capture (2.67 MB) per call, and a collector
+// nudge changed nothing, so it was a leak, not collector lag. And $.CFRelease
+// on a raw ref crashed at once (not later, as a double free would), so the
+// bridge hands CFRelease something other than the object.
+//
+// The fix speaks to the object only through messages, which have no such
+// ambiguity: castRefToObject gives an ObjC wrapper; the wrapper's own retain
+// is released when the collector finalizes it (that is how alloc/init objects
+// are freed — OCR's 40-call soak gained nothing after warm-up). If the cast
+// RETAINED (count 2: our +1 from Create, its +1), one -release message hands
+// our +1 over, and the wrapper's finalize frees the object. Probed once, here,
+// on a throwaway 1x1 context, never assumed.
+var OWN = true;                 // 'opts own=0' turns it off, for the smoke comparison
+var CAST_RETAINS = false, PROBE_RC = -1;
+(function () {
+  if (!RAW_REFS) return;
+  try {
+    var c = $.CGBitmapContextCreate(null, 1, 1, 8, 4, $.CGColorSpaceCreateDeviceRGB(), 8194);
+    var o = ObjC.castRefToObject(c);
+    PROBE_RC = num(o.retainCount);
+    if (PROBE_RC >= 2) { o.release; CAST_RETAINS = true; }
+  } catch (e) { CAST_RETAINS = false; }
+})();
+// The wrapper, with our +1 handed over: drop it and the object goes.
+function adopt(ref) {
+  if (!ref || !RAW_REFS) return ref;
+  try {
+    var o = ObjC.castRefToObject(ref);
+    if (OWN && CAST_RETAINS) o.release;
+    return o;
+  } catch (e) { return ref; }
+}
+// Adopt, and keep the wrapper alive until the current request has replied,
+// so the raw ref stays valid for the CG calls that use it meanwhile.
+var KEEP = [];
+function own(ref) {
+  if (!ref || !OWN) return ref;
+  KEEP.push(adopt(ref));
+  return ref;
+}
 // Deliberately does nothing. On a real Mac (CI, macOS 26.7 arm64, 2026-12-10)
 // $.CFRelease on a bridge-returned ref killed the process with SIGSEGV every
 // time it was tried: the window list, the bitmap context in normalise() (the
@@ -107,7 +151,7 @@ var ON_SCREEN = 1, INCLUDING = 8, NO_DESKTOP = 16;
 function windowList(opts, rel) {
   var ref = $.CGWindowListCopyWindowInfo(opts, rel || 0);
   var arr = null;
-  try { arr = ObjC.deepUnwrap(toObj(ref)); } catch (e) { arr = null; }
+  try { arr = ObjC.deepUnwrap(OWN ? adopt(ref) : toObj(ref)); } catch (e) { arr = null; }
   return Array.isArray(arr) ? arr : [];
 }
 function boundsOf(w) {
@@ -234,9 +278,9 @@ function viaScreencapture(x, y, w, h) {
   mark('sc:taken');
   var img = null;
   if (has($.CGImageSourceCreateWithURL)) {
-    var src = $.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(file), null);
+    var src = own($.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(file), null));
     mark('sc:source');
-    if (src) img = $.CGImageSourceCreateImageAtIndex(src, 0, null);
+    if (src) img = own($.CGImageSourceCreateImageAtIndex(src, 0, null));
     mark('sc:image');
     release(src);
     mark('sc:released-source');
@@ -244,7 +288,7 @@ function viaScreencapture(x, y, w, h) {
   if (!imgW(img)) {
     mark('sc:bitmaprep');
     var rep = $.NSBitmapImageRep.imageRepWithContentsOfFile(file);
-    img = rep && !rep.isNil() ? $.CGImageCreateCopy(rep.CGImage) : null;
+    img = rep && !rep.isNil() ? own($.CGImageCreateCopy(rep.CGImage)) : null;
   }
   $.NSFileManager.defaultManager.removeItemAtPathError(file, null);
   if (!imgW(img)) throw new Error('screen copy failed - is Screen Recording allowed for Krypt Poker+?');
@@ -255,7 +299,7 @@ function shot(x, y, w, h) {
   if (MODE === 'cg') {
     var img = null;
     mark('shot:cg');
-    try { img = $.CGWindowListCreateImage(cgRect(x, y, w, h), ON_SCREEN, 0, NOMINAL); } catch (e) { img = null; }
+    try { img = own($.CGWindowListCreateImage(cgRect(x, y, w, h), ON_SCREEN, 0, NOMINAL)); } catch (e) { img = null; }
     mark('shot:cg-done');
     if (imgW(img)) return img;
     // The fast path is gone on this Mac (obsoleted API, or no longer bridged):
@@ -305,7 +349,7 @@ function nudge(bytes) {
   // one becomes garbage, which is the point.
   if (NUDGE && bytes > 0) { try { NUDGE_BUF = new ArrayBuffer(Math.min(bytes, 64 * 1024 * 1024)); } catch (e) {} }
 }
-var CTX = null, CTX_W = 0, CTX_H = 0;
+var CTX = null, CTX_W = 0, CTX_H = 0, CTX_OBJ = null;
 function drawNormalised(img, w, h) {
   var iw = imgW(img), ih = imgH(img);
   var kx = iw / w, ky = ih / h;
@@ -319,7 +363,11 @@ function drawNormalised(img, w, h) {
     ctx = $.CGBitmapContextCreate(null, w, h, 8, w * 4, srgb(), 8194);
     $.CGContextSetBlendMode(ctx, 17);   // copy: every pixel is overwritten, no clear needed
     $.CGContextSetInterpolationQuality(ctx, 3);
-    if (DIRECT) { CTX = ctx; CTX_W = w; CTX_H = h; }
+    // The cached context's wrapper lives in a global, so it outlives requests;
+    // replacing it (new size) lets the old one go. A one-off context is kept
+    // only for this request.
+    if (DIRECT) { CTX = ctx; CTX_W = w; CTX_H = h; CTX_OBJ = OWN ? adopt(ctx) : null; }
+    else own(ctx);
   }
   mark('norm:draw');
   $.CGContextDrawImage(ctx, cgRect(0, 0, w, h), img);
@@ -328,7 +376,7 @@ function drawNormalised(img, w, h) {
 function normalise(img, w, h) {
   var ctx = drawNormalised(img, w, h);
   mark('norm:image');
-  var out = $.CGBitmapContextCreateImage(ctx);
+  var out = own($.CGBitmapContextCreateImage(ctx));
   mark('norm:done');
   if (!imgW(out)) throw new Error('could not convert the screen copy');
   return out;
@@ -380,7 +428,7 @@ function opGrab(p) {
   mark('grab:wrap');
   // dref goes to castRefToObject, which owns it from here (see windowList):
   // releasing it as well is the same double free.
-  return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: toObj(dref), ref: null };
+  return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: OWN ? adopt(dref) : toObj(dref), ref: null };
 }
 
 // png x y w h → base64 PNG at one pixel per point, streamed.
@@ -413,13 +461,13 @@ function opPerm(p) {
 var MOVED = 5, LDOWN = 1, LUP = 2, HID = 0, CLICK_STATE = 1;
 
 function cursor() {
-  var e = $.CGEventCreate(null);
+  var e = own($.CGEventCreate(null));
   var p = $.CGEventGetLocation(e);
   release(e);
   return { x: num(p.x), y: num(p.y) };
 }
 function mouse(type, x, y) {
-  var e = $.CGEventCreateMouseEvent(null, type, cgPoint(x, y), 0);
+  var e = own($.CGEventCreateMouseEvent(null, type, cgPoint(x, y), 0));
   if (type !== MOVED) $.CGEventSetIntegerValueField(e, CLICK_STATE, 1);
   $.CGEventPost(HID, e);
   release(e);
@@ -619,6 +667,9 @@ function opInfo() {
     'vision=' + (visionOk ? 1 : 0),
     'rev=' + rev,
     'rawrefs=' + (RAW_REFS ? 1 : 0),
+    'own=' + (OWN ? 1 : 0),
+    'castRetains=' + (CAST_RETAINS ? 1 : 0),
+    'probeRc=' + PROBE_RC,
     'cfrelease=' + (has($.CFRelease) ? 1 : 0),
     'imageio=' + (has($.CGImageSourceCreateWithURL) ? 1 : 0),
     'wnap=' + stats.wnapHits + '/' + (stats.wnapHits + stats.wnapMiss),
@@ -642,9 +693,10 @@ function handle(p) {
     case 'opts':
       p.slice(2).forEach(function (kv) {
         if (kv === 'nudge=0' || kv === 'nudge=1') NUDGE = kv === 'nudge=1';
+        if (kv === 'own=0' || kv === 'own=1') OWN = kv === 'own=1';
         if (kv === 'direct=0' || kv === 'direct=1') { DIRECT = kv === 'direct=1'; CTX = null; }
       });
-      return 'direct=' + (DIRECT ? 1 : 0) + ' nudge=' + (NUDGE ? 1 : 0);
+      return 'direct=' + (DIRECT ? 1 : 0) + ' nudge=' + (NUDGE ? 1 : 0) + ' own=' + (OWN ? 1 : 0);
     case 'info': return opInfo();
     case 'windows': return opWindows();
     case 'rect': return opRect(p[2]);
@@ -669,7 +721,7 @@ function dispatch(line) {
   var p = line.split(' ');
   var r;
   try { r = handle(p); }
-  catch (e) { send(p[0] + ' err ' + String(e && e.message ? e.message : e).replace(/[\r\n]+/g, ' ')); return; }
+  catch (e) { KEEP = []; send(p[0] + ' err ' + String(e && e.message ? e.message : e).replace(/[\r\n]+/g, ' ')); return; }
   if (r && typeof r === 'object') {
     // Everything that can fail has run; the picture goes out as bytes.
     mark('send:head');
@@ -680,6 +732,8 @@ function dispatch(line) {
     mark('send:done');
     if (r.ref) release(r.ref);
   } else send(p[0] + ' ok ' + r);
+  // The reply is out: this request's objects may go.
+  KEEP = [];
 }
 
 send('ready ' + (visionOk ? 'en-US' : ''));

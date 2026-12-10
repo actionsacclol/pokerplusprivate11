@@ -318,7 +318,7 @@ if ((await revive('grab / png')) && grabCrashed) {
 // runs once per memory setting (see POOL / DIRECT in macSource.ts): the
 // shipped default must hold; the others are measured for comparison only.
 // rss is sampled every 25 calls: a leak climbs steadily, collector lag saws.
-async function fresh(opts) {
+async function fresh(opts, mode) {
   try {
     h.child.stdin.end();
     h.child.kill();
@@ -331,6 +331,7 @@ async function fresh(opts) {
   await h.call('trace 1').catch(() => undefined);
   if (cgCrashed) await h.call('mode sc').catch(() => undefined);
   if (opts) await h.call(`opts ${opts}`);
+  if (mode) await h.call(`mode ${mode}`);
   return true;
 }
 const ocrTile = (() => {
@@ -342,11 +343,12 @@ const SOAKS = [
   { name: 'windows', n: 200, hard: true, run: () => h.call('windows') },
   ...(canGrab
     ? [
-        // Shipped default: direct=1 nudge=1. The rest are for comparison.
+        // Shipped default: own=1 direct=1 nudge=1. The rest are for comparison.
         { name: 'grab', n: 300, hard: true, run: () => h.call(GRAB) },
-        { name: 'grab.noNudge', n: 200, opts: 'direct=1 nudge=0', run: () => h.call(GRAB) },
-        { name: 'grab.oldNudge', n: 200, opts: 'direct=0 nudge=1', run: () => h.call(GRAB) },
-        { name: 'grab.old', n: 200, opts: 'direct=0 nudge=0', run: () => h.call(GRAB) },
+        { name: 'grab.noOwn', n: 150, opts: 'own=0', run: () => h.call(GRAB) },          // run 7's leak, for scale
+        { name: 'grab.ownNoNudge', n: 200, opts: 'nudge=0', run: () => h.call(GRAB) },
+        { name: 'grab.copyPathOwn', n: 200, opts: 'direct=0', run: () => h.call(GRAB) }, // the fallback if direct fails
+        { name: 'grab.screencaptureOwn', n: 50, mode: 'sc', run: () => h.call(GRAB) },   // the app's crash fallback
         // A grab and a png every time, as Detect does: png draws a CGImage out
         // of the shared context, which the next grab must not scribble over.
         { name: 'grab+png', n: 100, hard: true, run: async () => { await h.call(GRAB); await h.call('png 0 0 200 100'); } },
@@ -355,7 +357,7 @@ const SOAKS = [
   { name: 'ocrf', n: 40, hard: true, run: () => recognize(ocrTile, { scale: 2 }) },
 ];
 for (const s of SOAKS) {
-  if (!(await fresh(s.opts))) {
+  if (!(await fresh(s.opts, s.mode))) {
     fail(`soak ${s.name}: helper did not start`);
     continue;
   }
@@ -387,7 +389,7 @@ for (const s of SOAKS) {
     growthMb,
     perCallKbAfterWarmup,
     rssMbEvery25: series.map((k) => (k ? Math.round(k / 1024) : null)),
-    ...(info1 ? { direct: info1.direct, nudge: info1.nudge, directFails: info1.directFails } : {}),
+    ...(info1 ? { own: info1.own, castRetains: info1.castRetains, probeRc: info1.probeRc, direct: info1.direct, nudge: info1.nudge, mode: info1.mode, directFails: info1.directFails } : {}),
   });
   // The shipped default must not leak like the first soak (4.5 MB a grab).
   if (s.hard && growthMb !== null && growthMb > 300) fail(`soak ${s.name}: resident size grew ${growthMb} MB`);
