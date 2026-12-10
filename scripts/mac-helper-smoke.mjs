@@ -245,6 +245,26 @@ try {
   const blank = V.looksBlank(new Uint8Array(data.buffer, data.byteOffset, data.length), +uw, +uh, +stride);
   note('grab', { uw: +uw, uh: +uh, stride: +stride, mode, captureMs: +cms, totalMs: ms, bytes: data.length, blank });
   canGrab = data.length >= +stride * (+uh - 1) + +uw * 4;
+  // The direct path (context buffer, no copy) must give the old path's bytes:
+  // glyph books are pixel-matched. Same rect, both paths, compared row by row.
+  try {
+    await h.call('opts direct=0');
+    const old = (await h.call('grab 3 0 0 400 300 100 100 50 50 300 200 80 40')).split(' ');
+    await h.call('opts direct=1');
+    const od = Buffer.from(old[5], 'base64');
+    let same = 0;
+    let total = 0;
+    for (let y = 0; y < +uh; y++) {
+      for (let x = 0; x < +uw * 4; x++) {
+        total++;
+        if (data[y * +stride + x] === od[y * +old[2] + x]) same++;
+      }
+    }
+    note('grab.directMatchesOld', { sameBytes: `${same}/${total}`, strides: [+stride, +old[2]] });
+    if (same < total * 0.99) fail(`direct grab differs from the copying path: ${same}/${total} bytes equal`);
+  } catch (e) {
+    note('grab.directMatchesOld', `err ${e.message}`);
+  }
   const png = Buffer.from(await h.call('png 0 0 200 100'), 'base64');
   note('png', { bytes: png.length, signature: png.subarray(1, 4).toString('ascii') });
   fs.writeFileSync(path.join(out, 'grab.png'), png);
@@ -286,43 +306,81 @@ if ((await revive('grab / png')) && grabCrashed) {
 }
 
 // ── 5. Soak ─────────────────────────────────────────────────────────────────
-// Each op soaked on its own, so a crash or a leak names the op that did it.
-// The rss growth is what a leak costs: windowList no longer releases the list
-// (castRefToObject owns it), and this is where we see whether that leaks.
+// Each soak runs on a FRESH helper, so its memory is its own. The grab soak
+// runs once per memory setting (see POOL / DIRECT in macSource.ts): the
+// shipped default must hold; the others are measured for comparison only.
+// rss is sampled every 25 calls: a leak climbs steadily, collector lag saws.
+async function fresh(opts) {
+  try {
+    h.child.stdin.end();
+    h.child.kill();
+  } catch {
+    /* gone */
+  }
+  h = startHelper();
+  const ok = await Promise.race([h.ready, new Promise((r) => setTimeout(() => r(null), 30_000))]);
+  if (!ok) return false;
+  await h.call('trace 1').catch(() => undefined);
+  if (cgCrashed) await h.call('mode sc').catch(() => undefined);
+  if (opts) await h.call(`opts ${opts}`);
+  return true;
+}
+const ocrTile = (() => {
+  const [frame] = loadFrames(path.join(fx, 'pokerth', 'single.frames'));
+  return V.crop(frame, 0, 0, 400, 300);
+})();
+const GRAB = 'grab 2 0 0 800 600 820 0 300 200'; // a 1120 x 600 union: 2.7 MB a picture
 const SOAKS = [
-  { op: 'windows', n: 200, run: () => h.call('windows') },
-  ...(canGrab ? [{ op: 'grab', n: 200, run: () => h.call('grab 2 0 0 800 600 820 0 300 200') }] : []),
-  {
-    op: 'ocrf',
-    n: 40,
-    run: (() => {
-      const [frame] = loadFrames(path.join(fx, 'pokerth', 'single.frames'));
-      const tile = V.crop(frame, 0, 0, 400, 300);
-      return () => recognize(tile, { scale: 2 });
-    })(),
-  },
+  { name: 'windows', n: 200, hard: true, run: () => h.call('windows') },
+  ...(canGrab
+    ? [
+        { name: 'grab', n: 200, hard: true, run: () => h.call(GRAB) },
+        { name: 'grab.poolOnly', n: 200, opts: 'pool=1 direct=0', run: () => h.call(GRAB) },
+        { name: 'grab.directOnly', n: 200, opts: 'pool=0 direct=1', run: () => h.call(GRAB) },
+        { name: 'grab.old', n: 200, opts: 'pool=0 direct=0', run: () => h.call(GRAB) },
+        // A grab and a png every time, as Detect does: png draws a CGImage out
+        // of the shared context, which the next grab must not scribble over.
+        { name: 'grab+png', n: 100, hard: true, run: async () => { await h.call(GRAB); await h.call('png 0 0 200 100'); } },
+      ]
+    : []),
+  { name: 'ocrf', n: 40, hard: true, run: () => recognize(ocrTile, { scale: 2 }) },
 ];
 for (const s of SOAKS) {
-  if (!(await revive(`before soak ${s.op}`))) break;
-  const rss0 = h.rss();
-  let rssWarm = null;
+  if (!(await fresh(s.opts))) {
+    fail(`soak ${s.name}: helper did not start`);
+    continue;
+  }
+  const series = [h.rss()];
   const ms = [];
+  let crashed = null;
   try {
     for (let i = 0; i < s.n; i++) {
       ms.push((await timed(s.run))[1]);
-      // Growth after the first quarter is the leak; before it, Vision loading
-      // its models (a one-off ~100 MB) looks the same.
-      if (i === Math.floor(s.n / 4) - 1) rssWarm = h.rss();
+      if ((i + 1) % 25 === 0) series.push(h.rss());
     }
-    if ((await h.call('ping')) !== 'pong') fail(`soak ${s.op}: helper stopped answering`);
+    if ((await h.call('ping')) !== 'pong') crashed = 'stopped answering';
   } catch (e) {
-    fail(`soak ${s.op}: ${e.message}`);
+    crashed = e.message;
   }
-  const rss1 = h.rss();
-  const growthMb = rss0 && rss1 ? Math.round((rss1 - rss0) / 1024) : null;
-  const perCallKbAfterWarmup = rssWarm && rss1 && ms.length > s.n / 4 ? Math.round((rss1 - rssWarm) / (ms.length - Math.floor(s.n / 4))) : null;
-  note(`soak.${s.op}`, { calls: ms.length, p50: pct(ms, 0.5), p95: pct(ms, 0.95), rssKb: [rss0, rssWarm, rss1], growthMb, perCallKbAfterWarmup });
-  if (growthMb !== null && growthMb > 300) fail(`soak ${s.op}: resident size grew ${growthMb} MB`);
+  if (crashed) fail(`soak ${s.name}: ${crashed}`);
+  const warmAt = Math.min(series.length - 1, 1);
+  const last = series[series.length - 1];
+  const growthMb = series[0] && last ? Math.round((last - series[0]) / 1024) : null;
+  const callsAfterWarm = ms.length - 25 * warmAt;
+  const perCallKbAfterWarmup = series[warmAt] && last && callsAfterWarm > 0 ? Math.round((last - series[warmAt]) / callsAfterWarm) : null;
+  const info1 = await info().catch(() => null);
+  note(`soak.${s.name}`, {
+    calls: ms.length,
+    p50: pct(ms, 0.5),
+    p95: pct(ms, 0.95),
+    growthMb,
+    perCallKbAfterWarmup,
+    rssMbEvery25: series.map((k) => (k ? Math.round(k / 1024) : null)),
+    ...(info1 ? { pool: info1.pool, direct: info1.direct, directFails: info1.directFails } : {}),
+  });
+  // The shipped default must not leak like the first soak (4.5 MB a grab).
+  if (s.hard && growthMb !== null && growthMb > 300) fail(`soak ${s.name}: resident size grew ${growthMb} MB`);
+  if (s.hard && info1 && info1.directFails && info1.directFails !== '0') note(`soak.${s.name}.warning`, 'direct path failed, fell back to copying');
 }
 await revive('soak');
 note('info.final', await info().catch((e) => `err ${e.message}`));

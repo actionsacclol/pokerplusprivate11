@@ -234,7 +234,10 @@ function rssOf(pid: number, cb: (kb: number | null) => void): void {
 }
 
 function noteCall(): void {
-  if (!isMac || !proc || ++calls % 200 !== 0) return;
+  // Every 25 calls, not 200: the first real-Mac soak (2026-12-10) grew 4.5 MB
+  // per grab, so 200 grabs between looks could pass the limit by 900 MB. One
+  // ps every 25 calls is noise next to 25 screen copies.
+  if (!isMac || !proc || ++calls % 25 !== 0) return;
   const child = proc;
   rssOf(child.pid ?? 0, (kb) => {
     lastRssKb = kb;

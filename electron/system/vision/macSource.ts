@@ -94,7 +94,7 @@ function imgW(i) { try { return i ? num($.CGImageGetWidth(i)) : 0; } catch (e) {
 function imgH(i) { try { return i ? num($.CGImageGetHeight(i)) : 0; } catch (e) { return 0; } }
 
 // What the first Mac runs need to report: which paths actually worked.
-var stats = { wnapHits: 0, wnapMiss: 0, wordBoxes: 0, wordFallbacks: 0, flipped: 0, modeSwitches: 0 };
+var stats = { wnapHits: 0, wnapMiss: 0, wordBoxes: 0, wordFallbacks: 0, flipped: 0, modeSwitches: 0, directFails: 0 };
 
 // ── Windows ──────────────────────────────────────────────────────────────────
 var ON_SCREEN = 1, INCLUDING = 8, NO_DESKTOP = 16;
@@ -281,32 +281,46 @@ function srgb() {
 // sRGB, so a table reads the same on every monitor). Refuses a copy whose
 // shape is not the rect's — a clipped copy stretched over the rect would put
 // every box on the wrong pixels without a word.
-function normalise(img, w, h) {
+// Memory switches, set by 'opts pool=0|1 direct=0|1' (the smoke run measures
+// each). The first real-Mac soak grew 4.5 MB per grab: a grab made four
+// picture-sized objects (copy, context, CopyData, base64) and none of them was
+// reliably freed — the base64 data is autoreleased and this loop never drained
+// a pool, and the rest wait on a JS collector that cannot see their size.
+//   POOL:   an autorelease pool around every request, drained after the reply.
+//   DIRECT: one bitmap context, reused while the size stays the same, and its
+//           bytes sent straight from its buffer (no CGImage, no CopyData).
+var POOL = true, DIRECT = true;
+var CTX = null, CTX_W = 0, CTX_H = 0;
+function drawNormalised(img, w, h) {
   var iw = imgW(img), ih = imgH(img);
   var kx = iw / w, ky = ih / h;
   if (!(kx > 0) || Math.abs(kx - ky) > 0.02 || Math.abs(kx - Math.round(kx * 2) / 2) > 0.02) {
     throw new Error('screen copy came back ' + iw + 'x' + ih + ' for ' + w + 'x' + h + ' - is the table partly off-screen?');
   }
-  mark('norm:srgb');
-  var cs = srgb();
-  mark('norm:ctx');
-  var ctx = $.CGBitmapContextCreate(null, w, h, 8, w * 4, cs, 8194);
-  $.CGContextSetBlendMode(ctx, 17);
-  $.CGContextSetInterpolationQuality(ctx, 3);
+  var ctx;
+  if (DIRECT && CTX && CTX_W === w && CTX_H === h) ctx = CTX;
+  else {
+    mark('norm:ctx');
+    ctx = $.CGBitmapContextCreate(null, w, h, 8, w * 4, srgb(), 8194);
+    $.CGContextSetBlendMode(ctx, 17);   // copy: every pixel is overwritten, no clear needed
+    $.CGContextSetInterpolationQuality(ctx, 3);
+    if (DIRECT) { CTX = ctx; CTX_W = w; CTX_H = h; }
+  }
   mark('norm:draw');
   $.CGContextDrawImage(ctx, cgRect(0, 0, w, h), img);
+  return ctx;
+}
+function normalise(img, w, h) {
+  var ctx = drawNormalised(img, w, h);
   mark('norm:image');
   var out = $.CGBitmapContextCreateImage(ctx);
-  mark('norm:release-ctx');
-  release(ctx);
   mark('norm:done');
   if (!imgW(out)) throw new Error('could not convert the screen copy');
   return out;
 }
 
 function grabRect(x, y, w, h) {
-  var raw = shot(x, y, w, h);
-  try { return normalise(raw, w, h); } finally { mark('grab:release-raw'); release(raw); mark('grab:released-raw'); }
+  return normalise(shot(x, y, w, h), w, h);
 }
 
 // grab <n> x y w h ... → 'uw uh stride mode ms ' + base64 BGRA, streamed.
@@ -319,6 +333,25 @@ function opGrab(p) {
     x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h);
   }
   var uw = x1 - x0, uh = y1 - y0;
+  if (DIRECT) {
+    // The context's own buffer, wrapped without a copy. Sent before the next
+    // request can draw into it again: the loop is single-threaded.
+    var data = null, stride = 0;
+    var ctx = drawNormalised(shot(x0, y0, uw, uh), uw, uh);
+    try {
+      mark('grab:direct');
+      stride = num($.CGBitmapContextGetBytesPerRow(ctx));
+      var ptr = $.CGBitmapContextGetData(ctx);
+      if (ptr && stride >= uw * 4) data = $.NSData.dataWithBytesNoCopyLengthFreeWhenDone(ptr, stride * uh, false);
+    } catch (e) { data = null; }
+    if (data && !data.isNil() && num(data.length) === stride * uh) {
+      return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: data, ref: null };
+    }
+    // The bridge would not hand over the buffer: copy it out, for good.
+    DIRECT = false;
+    stats.directFails++;
+    CTX = null;
+  }
   var img = grabRect(x0, y0, uw, uh);
   var stride = num($.CGImageGetBytesPerRow(img));
   mark('grab:copydata');
@@ -572,6 +605,9 @@ function opInfo() {
     'words=' + stats.wordBoxes + '/' + (stats.wordBoxes + stats.wordFallbacks),
     'flipped=' + stats.flipped,
     'switches=' + stats.modeSwitches,
+    'pool=' + (POOL ? 1 : 0),
+    'direct=' + (DIRECT ? 1 : 0),
+    'directFails=' + stats.directFails,
     'os=' + b64(os),
   ].join(' ');
 }
@@ -583,6 +619,12 @@ function handle(p) {
   switch (op) {
     case 'ping': return 'pong';
     case 'trace': TRACE = p[2] === '1'; return TRACE ? '1' : '0';
+    case 'opts':
+      p.slice(2).forEach(function (kv) {
+        if (kv === 'pool=0' || kv === 'pool=1') POOL = kv === 'pool=1';
+        if (kv === 'direct=0' || kv === 'direct=1') { DIRECT = kv === 'direct=1'; CTX = null; }
+      });
+      return 'pool=' + (POOL ? 1 : 0) + ' direct=' + (DIRECT ? 1 : 0);
     case 'info': return opInfo();
     case 'windows': return opWindows();
     case 'rect': return opRect(p[2]);
@@ -625,7 +667,11 @@ send('ready ' + (visionOk ? 'en-US' : ''));
 // in hundreds of pipe reads, and rescanning it from the start each time made
 // one long line cost quadratic time.
 var pending = [];
+// The read itself (availableData) autoreleases too: an outer pool per read.
+var outer = null;
 while (true) {
+  if (outer) { outer.drain; outer = null; }
+  if (POOL) outer = $.NSAutoreleasePool.alloc.init;
   var chunk = stdin.availableData;
   if (!chunk || num(chunk.length) === 0) break;
   var ns = $.NSString.alloc.initWithDataEncoding(chunk, UTF8);
@@ -636,7 +682,12 @@ while (true) {
     var line = pending.join('').trim();
     pending = [];
     from = nl + 1;
-    if (line) dispatch(line);
+    if (!line) continue;
+    // Everything a request autoreleases (the base64 reply, NSBitmapImageRep,
+    // file handles' data) is freed when its reply has gone out. Objects kept
+    // in globals (REQ, SRGB, CTX) are owned, not autoreleased, so they stay.
+    var pool = POOL ? $.NSAutoreleasePool.alloc.init : null;
+    try { dispatch(line); } finally { if (pool) pool.drain; }
   }
   if (from < s.length) pending.push(s.slice(from));
 }
