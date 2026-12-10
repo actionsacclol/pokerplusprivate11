@@ -287,9 +287,19 @@ function srgb() {
 // reliably freed — the base64 data is autoreleased and this loop never drained
 // a pool, and the rest wait on a JS collector that cannot see their size.
 //   POOL:   an autorelease pool around every request, drained after the reply.
+//           Through objc_autoreleasePoolPush/Pop, never an NSAutoreleasePool
+//           object: the bridge retains what it wraps and a pool refuses to be
+//           retained (run 5, 2026-12-10: uncaught NSException, SIGABRT before
+//           the first ping). OFF until a smoke run shows the push/pop works.
 //   DIRECT: one bitmap context, reused while the size stays the same, and its
 //           bytes sent straight from its buffer (no CGImage, no CopyData).
-var POOL = true, DIRECT = true;
+var POOL = false, DIRECT = true;
+var POOL_FNS = false;
+try {
+  POOL_FNS = bindOnce('objc_autoreleasePoolPush', ['void *', []]) && bindOnce('objc_autoreleasePoolPop', ['void', ['void *']]);
+} catch (e) { POOL_FNS = false; }
+function poolPush() { if (!POOL || !POOL_FNS) return null; try { return $.objc_autoreleasePoolPush(); } catch (e) { return null; } }
+function poolPop(t) { if (t) $.objc_autoreleasePoolPop(t); }
 var CTX = null, CTX_W = 0, CTX_H = 0;
 function drawNormalised(img, w, h) {
   var iw = imgW(img), ih = imgH(img);
@@ -606,6 +616,7 @@ function opInfo() {
     'flipped=' + stats.flipped,
     'switches=' + stats.modeSwitches,
     'pool=' + (POOL ? 1 : 0),
+    'poolFns=' + (POOL_FNS ? 1 : 0),
     'direct=' + (DIRECT ? 1 : 0),
     'directFails=' + stats.directFails,
     'os=' + b64(os),
@@ -670,8 +681,8 @@ var pending = [];
 // The read itself (availableData) autoreleases too: an outer pool per read.
 var outer = null;
 while (true) {
-  if (outer) { outer.drain; outer = null; }
-  if (POOL) outer = $.NSAutoreleasePool.alloc.init;
+  if (outer) { poolPop(outer); outer = null; }
+  outer = poolPush();
   var chunk = stdin.availableData;
   if (!chunk || num(chunk.length) === 0) break;
   var ns = $.NSString.alloc.initWithDataEncoding(chunk, UTF8);
@@ -686,8 +697,8 @@ while (true) {
     // Everything a request autoreleases (the base64 reply, NSBitmapImageRep,
     // file handles' data) is freed when its reply has gone out. Objects kept
     // in globals (REQ, SRGB, CTX) are owned, not autoreleased, so they stay.
-    var pool = POOL ? $.NSAutoreleasePool.alloc.init : null;
-    try { dispatch(line); } finally { if (pool) pool.drain; }
+    var pool = poolPush();
+    try { dispatch(line); } finally { poolPop(pool); }
   }
   if (from < s.length) pending.push(s.slice(from));
 }

@@ -60,6 +60,14 @@ const { score, loadFrames } = await import(path.join(root, 'tests/fixtures/detec
 const scriptFile = path.join(out, 'krypt-vision-mac.js');
 fs.writeFileSync(scriptFile, MAC_JXA.replace('__OWN_PID__', String(process.pid)), 'utf8');
 
+// A crash's useful part: an ObjC exception's reason line (at the top of a long
+// stack dump), then the last trace marks.
+function lastWords(err) {
+  const t = err.trim();
+  const reason = t.split('\n').filter((l) => /reason:|Terminating app|\*\*\*/.test(l)).slice(-3).join(' | ');
+  const marks = t.split('\n').filter((l) => l.startsWith('@')).slice(-8).join(' ');
+  return [reason && `reason: ${reason}`, marks && `last steps: ${marks}`, !reason && !marks ? t.slice(-500) : ''].filter(Boolean).join(' || ');
+}
 function startHelper() {
   const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', scriptFile]);
   const pending = new Map();
@@ -82,17 +90,17 @@ function startHelper() {
       status === 'ok' ? p.resolve(payload) : p.reject(new Error(payload));
     }),
   );
-  child.stderr.on('data', (c) => (stderr = (stderr + c).slice(-4000)));
+  child.stderr.on('data', (c) => (stderr = (stderr + c).slice(-20000)));
   child.stdin.on('error', () => undefined);
   let exited = null;
   child.on('exit', (code, sig) => {
     exited = sig ?? `code ${code}`;
-    for (const [, p] of pending) p.reject(new Error(`helper exited (${exited}): ${stderr.trim().slice(-500)}`));
+    for (const [, p] of pending) p.reject(new Error(`helper exited (${exited}): ${lastWords(stderr)}`));
     pending.clear();
   });
   const call = (line, timeoutMs = 60_000) =>
     new Promise((resolve, reject) => {
-      if (exited) return reject(new Error(`helper exited (${exited}): ${stderr.trim().slice(-500)}`));
+      if (exited) return reject(new Error(`helper exited (${exited}): ${lastWords(stderr)}`));
       const id = nextId++;
       const t = setTimeout(() => {
         pending.delete(id);
@@ -127,7 +135,7 @@ const readyLine = await Promise.race([h.ready, new Promise((r) => setTimeout(() 
 // the soak. Report the crash, start a fresh helper, carry on.
 async function revive(where) {
   if (!h.exited()) return true;
-  fail(`helper crashed during ${where} (${h.exited()}): ${h.stderr().trim().slice(-600)}`);
+  fail(`helper crashed during ${where} (${h.exited()}): ${lastWords(h.stderr())}`);
   h = startHelper();
   const ok = await Promise.race([h.ready, new Promise((r) => setTimeout(() => r(null), 30_000))]);
   if (!ok) fail(`helper did not restart after the crash in ${where}`);
@@ -334,9 +342,10 @@ const SOAKS = [
   { name: 'windows', n: 200, hard: true, run: () => h.call('windows') },
   ...(canGrab
     ? [
+        // Shipped default: pool=0 direct=1.
         { name: 'grab', n: 200, hard: true, run: () => h.call(GRAB) },
+        { name: 'grab.poolAndDirect', n: 200, opts: 'pool=1 direct=1', run: () => h.call(GRAB) },
         { name: 'grab.poolOnly', n: 200, opts: 'pool=1 direct=0', run: () => h.call(GRAB) },
-        { name: 'grab.directOnly', n: 200, opts: 'pool=0 direct=1', run: () => h.call(GRAB) },
         { name: 'grab.old', n: 200, opts: 'pool=0 direct=0', run: () => h.call(GRAB) },
         // A grab and a png every time, as Detect does: png draws a CGImage out
         // of the shared context, which the next grab must not scribble over.
@@ -362,7 +371,9 @@ for (const s of SOAKS) {
   } catch (e) {
     crashed = e.message;
   }
-  if (crashed) fail(`soak ${s.name}: ${crashed}`);
+  // A variant that crashes is a finding, not a failure: only the shipped
+  // default (hard) decides PASS.
+  if (crashed) (s.hard ? fail : (m) => note(`soak.${s.name}.crashed`, m))(`soak ${s.name}: ${crashed}`);
   const warmAt = Math.min(series.length - 1, 1);
   const last = series[series.length - 1];
   const growthMb = series[0] && last ? Math.round((last - series[0]) / 1024) : null;
@@ -376,7 +387,7 @@ for (const s of SOAKS) {
     growthMb,
     perCallKbAfterWarmup,
     rssMbEvery25: series.map((k) => (k ? Math.round(k / 1024) : null)),
-    ...(info1 ? { pool: info1.pool, direct: info1.direct, directFails: info1.directFails } : {}),
+    ...(info1 ? { pool: info1.pool, poolFns: info1.poolFns, direct: info1.direct, directFails: info1.directFails } : {}),
   });
   // The shipped default must not leak like the first soak (4.5 MB a grab).
   if (s.hard && growthMb !== null && growthMb > 300) fail(`soak ${s.name}: resident size grew ${growthMb} MB`);
