@@ -342,11 +342,11 @@ const SOAKS = [
   { name: 'windows', n: 200, hard: true, run: () => h.call('windows') },
   ...(canGrab
     ? [
-        // Shipped default: pool=0 direct=1.
-        { name: 'grab', n: 200, hard: true, run: () => h.call(GRAB) },
-        { name: 'grab.poolAndDirect', n: 200, opts: 'pool=1 direct=1', run: () => h.call(GRAB) },
-        { name: 'grab.poolOnly', n: 200, opts: 'pool=1 direct=0', run: () => h.call(GRAB) },
-        { name: 'grab.old', n: 200, opts: 'pool=0 direct=0', run: () => h.call(GRAB) },
+        // Shipped default: direct=1 nudge=1. The rest are for comparison.
+        { name: 'grab', n: 300, hard: true, run: () => h.call(GRAB) },
+        { name: 'grab.noNudge', n: 200, opts: 'direct=1 nudge=0', run: () => h.call(GRAB) },
+        { name: 'grab.oldNudge', n: 200, opts: 'direct=0 nudge=1', run: () => h.call(GRAB) },
+        { name: 'grab.old', n: 200, opts: 'direct=0 nudge=0', run: () => h.call(GRAB) },
         // A grab and a png every time, as Detect does: png draws a CGImage out
         // of the shared context, which the next grab must not scribble over.
         { name: 'grab+png', n: 100, hard: true, run: async () => { await h.call(GRAB); await h.call('png 0 0 200 100'); } },
@@ -387,10 +387,18 @@ for (const s of SOAKS) {
     growthMb,
     perCallKbAfterWarmup,
     rssMbEvery25: series.map((k) => (k ? Math.round(k / 1024) : null)),
-    ...(info1 ? { pool: info1.pool, poolFns: info1.poolFns, direct: info1.direct, directFails: info1.directFails } : {}),
+    ...(info1 ? { direct: info1.direct, nudge: info1.nudge, directFails: info1.directFails } : {}),
   });
   // The shipped default must not leak like the first soak (4.5 MB a grab).
   if (s.hard && growthMb !== null && growthMb > 300) fail(`soak ${s.name}: resident size grew ${growthMb} MB`);
+  // A plateau, not a slope: over the second half of the run (well past any
+  // warm-up), memory may rise at most 500 KB a call on average. The old path
+  // sawed; the first direct path climbed 2.9 MB a call.
+  if (s.hard && series.length >= 5) {
+    const mid = Math.floor((series.length - 1) / 2);
+    const kbPerCall = (series[series.length - 1] - series[mid]) / (25 * (series.length - 1 - mid));
+    if (kbPerCall > 500) fail(`soak ${s.name}: still climbing in its second half, ${Math.round(kbPerCall)} KB a call`);
+  }
   if (s.hard && info1 && info1.directFails && info1.directFails !== '0') note(`soak.${s.name}.warning`, 'direct path failed, fell back to copying');
 }
 await revive('soak');

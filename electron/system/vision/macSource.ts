@@ -281,25 +281,30 @@ function srgb() {
 // sRGB, so a table reads the same on every monitor). Refuses a copy whose
 // shape is not the rect's — a clipped copy stretched over the rect would put
 // every box on the wrong pixels without a word.
-// Memory switches, set by 'opts pool=0|1 direct=0|1' (the smoke run measures
-// each). The first real-Mac soak grew 4.5 MB per grab: a grab made four
-// picture-sized objects (copy, context, CopyData, base64) and none of them was
-// reliably freed — the base64 data is autoreleased and this loop never drained
-// a pool, and the rest wait on a JS collector that cannot see their size.
-//   POOL:   an autorelease pool around every request, drained after the reply.
-//           Through objc_autoreleasePoolPush/Pop, never an NSAutoreleasePool
-//           object: the bridge retains what it wraps and a pool refuses to be
-//           retained (run 5, 2026-12-10: uncaught NSException, SIGABRT before
-//           the first ping). OFF until a smoke run shows the push/pop works.
-//   DIRECT: one bitmap context, reused while the size stays the same, and its
-//           bytes sent straight from its buffer (no CGImage, no CopyData).
-var POOL = false, DIRECT = true;
-var POOL_FNS = false;
-try {
-  POOL_FNS = bindOnce('objc_autoreleasePoolPush', ['void *', []]) && bindOnce('objc_autoreleasePoolPop', ['void', ['void *']]);
-} catch (e) { POOL_FNS = false; }
-function poolPush() { if (!POOL || !POOL_FNS) return null; try { return $.objc_autoreleasePoolPush(); } catch (e) { return null; } }
-function poolPop(t) { if (t) $.objc_autoreleasePoolPop(t); }
+// Memory. A grab makes picture-sized native objects (the capture, the
+// context's image, the base64 reply) that the bridge frees only when the JS
+// collector finalizes their wrappers, and the collector cannot see their size:
+// it runs on JS allocation, so pictures piled up (run 4: 4.5 MB a grab).
+// What was tried on a real Mac (macOS 26.7 arm64, CI, 2026-12-10):
+//   - CFRelease by hand: SIGSEGV on every call. Never.
+//   - an autorelease pool, as an NSAutoreleasePool object (SIGABRT before the
+//     first ping: a pool refuses the bridge's retain) or through
+//     objc_autoreleasePoolPush/Pop (SIGABRT after the first reply). Never.
+//   - DIRECT: one bitmap context, reused while the size stays the same, its
+//     bytes sent from its own buffer. Byte-identical to the copying path and
+//     twice as fast — but with fewer JS allocations the collector ran even
+//     less, and it grew a steady 2.9 MB a grab (old path: a 400-630 MB saw).
+//   - NUDGE: after each picture, a throwaway ArrayBuffer of its size. The
+//     collector does count ArrayBuffer memory, so it now runs in step with
+//     the pictures and finalizes their wrappers.
+// Both set by 'opts direct=0|1 nudge=0|1' (the smoke run measures each).
+var DIRECT = true, NUDGE = true;
+var NUDGE_BUF = null;
+function nudge(bytes) {
+  // Kept in a global so the allocation cannot be optimised away; the previous
+  // one becomes garbage, which is the point.
+  if (NUDGE && bytes > 0) { try { NUDGE_BUF = new ArrayBuffer(Math.min(bytes, 64 * 1024 * 1024)); } catch (e) {} }
+}
 var CTX = null, CTX_W = 0, CTX_H = 0;
 function drawNormalised(img, w, h) {
   var iw = imgW(img), ih = imgH(img);
@@ -347,7 +352,10 @@ function opGrab(p) {
     // The context's own buffer, wrapped without a copy. Sent before the next
     // request can draw into it again: the loop is single-threaded.
     var data = null, stride = 0;
-    var ctx = drawNormalised(shot(x0, y0, uw, uh), uw, uh);
+    var raw = shot(x0, y0, uw, uh);
+    // The capture (Retina: 4x the points) plus the base64 reply (4/3 of uw*uh*4).
+    nudge(imgW(raw) * imgH(raw) * 4 + Math.ceil(uw * uh * 4 * 4 / 3));
+    var ctx = drawNormalised(raw, uw, uh);
     try {
       mark('grab:direct');
       stride = num($.CGBitmapContextGetBytesPerRow(ctx));
@@ -363,6 +371,7 @@ function opGrab(p) {
     CTX = null;
   }
   var img = grabRect(x0, y0, uw, uh);
+  nudge(uw * uh * 4 * 4);   // capture, image, CopyData, base64: about four pictures
   var stride = num($.CGImageGetBytesPerRow(img));
   mark('grab:copydata');
   var dref = $.CGDataProviderCopyData($.CGImageGetDataProvider(img));
@@ -377,6 +386,7 @@ function opGrab(p) {
 // png x y w h → base64 PNG at one pixel per point, streamed.
 function opPng(x, y, w, h) {
   var img = grabRect(x, y, w, h);
+  nudge(w * h * 4 * 4);     // capture, image, bitmap rep, PNG
   var rep = $.NSBitmapImageRep.alloc.initWithCGImage(img);
   var png = rep.representationUsingTypeProperties(4, $({}));
   release(img);
@@ -615,9 +625,8 @@ function opInfo() {
     'words=' + stats.wordBoxes + '/' + (stats.wordBoxes + stats.wordFallbacks),
     'flipped=' + stats.flipped,
     'switches=' + stats.modeSwitches,
-    'pool=' + (POOL ? 1 : 0),
-    'poolFns=' + (POOL_FNS ? 1 : 0),
     'direct=' + (DIRECT ? 1 : 0),
+    'nudge=' + (NUDGE ? 1 : 0),
     'directFails=' + stats.directFails,
     'os=' + b64(os),
   ].join(' ');
@@ -632,10 +641,10 @@ function handle(p) {
     case 'trace': TRACE = p[2] === '1'; return TRACE ? '1' : '0';
     case 'opts':
       p.slice(2).forEach(function (kv) {
-        if (kv === 'pool=0' || kv === 'pool=1') POOL = kv === 'pool=1';
+        if (kv === 'nudge=0' || kv === 'nudge=1') NUDGE = kv === 'nudge=1';
         if (kv === 'direct=0' || kv === 'direct=1') { DIRECT = kv === 'direct=1'; CTX = null; }
       });
-      return 'pool=' + (POOL ? 1 : 0) + ' direct=' + (DIRECT ? 1 : 0);
+      return 'direct=' + (DIRECT ? 1 : 0) + ' nudge=' + (NUDGE ? 1 : 0);
     case 'info': return opInfo();
     case 'windows': return opWindows();
     case 'rect': return opRect(p[2]);
@@ -678,11 +687,7 @@ send('ready ' + (visionOk ? 'en-US' : ''));
 // in hundreds of pipe reads, and rescanning it from the start each time made
 // one long line cost quadratic time.
 var pending = [];
-// The read itself (availableData) autoreleases too: an outer pool per read.
-var outer = null;
 while (true) {
-  if (outer) { poolPop(outer); outer = null; }
-  outer = poolPush();
   var chunk = stdin.availableData;
   if (!chunk || num(chunk.length) === 0) break;
   var ns = $.NSString.alloc.initWithDataEncoding(chunk, UTF8);
@@ -693,12 +698,7 @@ while (true) {
     var line = pending.join('').trim();
     pending = [];
     from = nl + 1;
-    if (!line) continue;
-    // Everything a request autoreleases (the base64 reply, NSBitmapImageRep,
-    // file handles' data) is freed when its reply has gone out. Objects kept
-    // in globals (REQ, SRGB, CTX) are owned, not autoreleased, so they stay.
-    var pool = poolPush();
-    try { dispatch(line); } finally { poolPop(pool); }
+    if (line) dispatch(line);
   }
   if (from < s.length) pending.push(s.slice(from));
 }
