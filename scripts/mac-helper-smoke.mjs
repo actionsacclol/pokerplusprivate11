@@ -120,8 +120,19 @@ const pct = (xs, q) => (xs.length ? xs.slice().sort((a, b) => a - b)[Math.min(xs
 
 // ── 1-2. Start, ping, info ──────────────────────────────────────────────────
 console.log(`macOS ${execFileSync('/usr/bin/sw_vers', ['-productVersion']).toString().trim()} ${process.arch}`);
-const h = startHelper();
+let h = startHelper();
 const readyLine = await Promise.race([h.ready, new Promise((r) => setTimeout(() => r(null), 30_000))]);
+// A crash is a hard failure, but it must not hide the checks after it: the
+// first real-Mac run died on 'windows' and so never tested grab, png, hit or
+// the soak. Report the crash, start a fresh helper, carry on.
+async function revive(where) {
+  if (!h.exited()) return true;
+  fail(`helper crashed during ${where} (${h.exited()}): ${h.stderr().trim().slice(-600)}`);
+  h = startHelper();
+  const ok = await Promise.race([h.ready, new Promise((r) => setTimeout(() => r(null), 30_000))]);
+  if (!ok) fail(`helper did not restart after the crash in ${where}`);
+  return !!ok;
+}
 if (!readyLine) {
   fail(`no "ready" within 30 s (exit: ${h.exited()}). stderr: ${h.stderr().trim().slice(-1500)}`);
   finish();
@@ -218,6 +229,7 @@ try {
 } catch (e) {
   note('windows', `err ${e.message}`);
 }
+await revive('windows / rect / hit / fg');
 try {
   const [reply, ms] = await timed(() => h.call('grab 3 0 0 400 300 100 100 50 50 300 200 80 40'));
   const [uw, uh, stride, mode, cms, b64] = reply.split(' ');
@@ -231,32 +243,42 @@ try {
 } catch (e) {
   note('grab', `err ${e.message}`);
 }
+await revive('grab / png');
 
 // ── 5. Soak ─────────────────────────────────────────────────────────────────
-const rss0 = h.rss();
-const soakMs = [];
-try {
-  for (let i = 0; i < 200; i++) {
-    const [, ms] = await timed(() => (canGrab ? h.call('grab 2 0 0 800 600 820 0 300 200') : h.call('windows')));
-    soakMs.push(ms);
+// Each op soaked on its own, so a crash or a leak names the op that did it.
+// The rss growth is what a leak costs: windowList no longer releases the list
+// (castRefToObject owns it), and this is where we see whether that leaks.
+const SOAKS = [
+  { op: 'windows', n: 200, run: () => h.call('windows') },
+  ...(canGrab ? [{ op: 'grab', n: 200, run: () => h.call('grab 2 0 0 800 600 820 0 300 200') }] : []),
+  {
+    op: 'ocrf',
+    n: 40,
+    run: (() => {
+      const [frame] = loadFrames(path.join(fx, 'pokerth', 'single.frames'));
+      const tile = V.crop(frame, 0, 0, 400, 300);
+      return () => recognize(tile, { scale: 2 });
+    })(),
+  },
+];
+for (const s of SOAKS) {
+  if (!(await revive(`before soak ${s.op}`))) break;
+  const rss0 = h.rss();
+  const ms = [];
+  try {
+    for (let i = 0; i < s.n; i++) ms.push((await timed(s.run))[1]);
+    if ((await h.call('ping')) !== 'pong') fail(`soak ${s.op}: helper stopped answering`);
+  } catch (e) {
+    fail(`soak ${s.op}: ${e.message}`);
   }
-  const [frame] = loadFrames(path.join(fx, 'pokerth', 'single.frames'));
-  const tile = V.crop(frame, 0, 0, 400, 300);
-  for (let i = 0; i < 40; i++) await recognize(tile, { scale: 2 });
-  if ((await h.call('ping')) !== 'pong') fail('soak: helper stopped answering');
-} catch (e) {
-  fail(`soak: ${e.message}`);
+  const rss1 = h.rss();
+  const growthMb = rss0 && rss1 ? Math.round((rss1 - rss0) / 1024) : null;
+  note(`soak.${s.op}`, { calls: ms.length, p50: pct(ms, 0.5), p95: pct(ms, 0.95), rssKb: [rss0, rss1], growthMb });
+  if (growthMb !== null && growthMb > 300) fail(`soak ${s.op}: resident size grew ${growthMb} MB`);
 }
-const rss1 = h.rss();
-note('soak', {
-  op: canGrab ? 'grab' : 'windows',
-  p50: pct(soakMs, 0.5),
-  p95: pct(soakMs, 0.95),
-  rssKb: [rss0, rss1],
-  growthMb: rss0 && rss1 ? Math.round((rss1 - rss0) / 1024) : null,
-});
-if (rss0 && rss1 && rss1 - rss0 > 300 * 1024) fail(`soak: resident size grew ${Math.round((rss1 - rss0) / 1024)} MB`);
-note('info.final', await info());
+await revive('soak');
+note('info.final', await info().catch((e) => `err ${e.message}`));
 finish();
 
 function finish() {

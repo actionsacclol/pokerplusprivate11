@@ -35,7 +35,9 @@
  *
  * Memory: CF objects reached through the bridge come back as raw pointers on
  * current macOS, owned by whoever called Create/Copy — this script. They are
- * released here. On Catalina-era JXA, which hands back managed objects instead
+ * released here, EXCEPT a ref handed to castRefToObject: its wrapper owns it
+ * and releases it when collected, so a CFRelease too is a double free (the
+ * first real-Mac run crashed on exactly that). On Catalina-era JXA, which hands back managed objects instead
  * (castRefToObject throws on them), nothing is released by hand. The host also
  * recycles the process on resident size, so a leak costs a respawn, not the Mac.
  *
@@ -84,11 +86,15 @@ var stats = { wnapHits: 0, wnapMiss: 0, wordBoxes: 0, wordFallbacks: 0, flipped:
 // ── Windows ──────────────────────────────────────────────────────────────────
 var ON_SCREEN = 1, INCLUDING = 8, NO_DESKTOP = 16;
 
+// The list is handed to castRefToObject, whose wrapper owns it from then on and
+// releases it when the wrapper is collected: a CFRelease here as well freed it
+// twice, and the first CI run on a real Mac (macOS 26, 2026-12-09) died with
+// SIGSEGV on the very first 'windows' call. Worst case if the wrapper does not
+// own it after all: a leak, which the host's resident-size recycle absorbs.
 function windowList(opts, rel) {
   var ref = $.CGWindowListCopyWindowInfo(opts, rel || 0);
   var arr = null;
   try { arr = ObjC.deepUnwrap(toObj(ref)); } catch (e) { arr = null; }
-  release(ref);
   return Array.isArray(arr) ? arr : [];
 }
 function boundsOf(w) {
@@ -289,7 +295,9 @@ function opGrab(p) {
   var stride = num($.CGImageGetBytesPerRow(img));
   var dref = $.CGDataProviderCopyData($.CGImageGetDataProvider(img));
   release(img);
-  return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: toObj(dref), ref: dref };
+  // dref goes to castRefToObject, which owns it from here (see windowList):
+  // releasing it as well is the same double free.
+  return { head: uw + ' ' + uh + ' ' + stride + ' ' + MODE + ' ' + (Date.now() - t0) + ' ', data: toObj(dref), ref: null };
 }
 
 // png x y w h → base64 PNG at one pixel per point, streamed.
