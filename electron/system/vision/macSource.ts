@@ -34,10 +34,9 @@
  *     bottom-left boxes; the caller maps them back.
  *
  * Memory: CF objects reached through the bridge come back as raw pointers on
- * current macOS, owned by whoever called Create/Copy — this script. They are
- * released here, EXCEPT a ref handed to castRefToObject: its wrapper owns it
- * and releases it when collected, so a CFRelease too is a double free (the
- * first real-Mac run crashed on exactly that). On Catalina-era JXA, which hands back managed objects instead
+ * current macOS. They are NOT released by hand: the first real-Mac runs showed
+ * every CFRelease on them crashing the process (see release()), so the bridge
+ * owns them. On Catalina-era JXA, which hands back managed objects instead
  * (castRefToObject throws on them), nothing is released by hand. The host also
  * recycles the process on resident size, so a leak costs a respawn, not the Mac.
  *
@@ -82,7 +81,15 @@ var RAW_REFS = (function () {
   try { ObjC.castRefToObject($.CGColorSpaceCreateDeviceRGB()); return true; } catch (e) { return false; }
 })();
 function toObj(r) { try { return ObjC.castRefToObject(r); } catch (e) { return r; } }
-function release(ref) { try { if (RAW_REFS && ref && has($.CFRelease)) $.CFRelease(ref); } catch (e) {} }
+// Deliberately does nothing. On a real Mac (CI, macOS 26.7 arm64, 2026-12-10)
+// $.CFRelease on a bridge-returned ref killed the process with SIGSEGV every
+// time it was tried: the window list, the bitmap context in normalise() (the
+// trace stopped at norm:release-ctx) and the image source in the screencapture
+// path (stopped right after sc:image). The bridge owns these refs; freeing
+// them by hand is a double free. A real leak, if there is one, is bounded by
+// the host's resident-size recycle (native.ts). Do not restore the CFRelease
+// without a green mac-helper smoke run.
+function release(ref) {}
 function imgW(i) { try { return i ? num($.CGImageGetWidth(i)) : 0; } catch (e) { return 0; } }
 function imgH(i) { try { return i ? num($.CGImageGetHeight(i)) : 0; } catch (e) { return 0; } }
 

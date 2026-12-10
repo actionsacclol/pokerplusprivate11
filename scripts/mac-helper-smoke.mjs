@@ -252,6 +252,19 @@ try {
   note('grab', `err ${e.message}`);
 }
 const grabCrashed = !!h.exited();
+// Mouse: cursor and glide build CGEvents (they used to CFRelease them, which
+// crashes on a real Mac). Moving the pointer on a CI runner is harmless; no
+// click is sent.
+if (!grabCrashed) {
+  try {
+    note('cursor', await h.call('cursor'));
+    await h.call('glide 200 200 120');
+    note('cursor.afterGlide', await h.call('cursor'));
+  } catch (e) {
+    note('mouse', `err ${e.message}`);
+  }
+  await revive('cursor / glide');
+}
 if ((await revive('grab / png')) && grabCrashed) {
   cgCrashed = true;
   // The fast path (cg) crashed: does the screencapture path (sc) work? The app
